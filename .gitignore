@@ -8,3 +8,7 @@ wheels/
 
 # Virtual environments
 .venv
+.agents
+skills-lock.json
+.env
+.vscode
