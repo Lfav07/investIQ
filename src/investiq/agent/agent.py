@@ -7,6 +7,8 @@ from langchain_ollama import ChatOllama
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.postgres import PostgresSaver
 
+from investiq.api.schemas import ChatResponse
+
 load_dotenv()
 
 BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")

@@ -2,25 +2,29 @@ from fastapi import FastAPI
 import uuid
 from investiq.agent.agent import get_agent
 from pydantic import BaseModel, Field
+
+from investiq.api.schemas import ChatRequest, ChatResponse
+
 app = FastAPI()
 
-class ChatRequest(BaseModel):
-    question: str
-    chat_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+
+
+
+
 
 @app.get("/")
 async def root():
     return {"message": "Hello World"}
 
 
-@app.post("/")
+@app.post("/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest):
     config = {"configurable": {"thread_id": request.chat_id}}
     with get_agent() as agent:
-        response = agent.invoke(
-            {"messages": [{"role": "user", "content": request.question}]}, config=config
+        agent_response = agent.invoke(
+            {"messages": [{"role": "user", "content": request.message}]}, config=config
         )
-        return {
-            "response": response["messages"][-1].content,
-            "id": request.chat_id
-        }
+        response = ChatResponse(
+            message=agent_response["messages"][-1].content, chat_id=request.chat_id
+        )
+        return response
