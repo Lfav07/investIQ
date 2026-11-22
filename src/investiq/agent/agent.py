@@ -34,24 +34,3 @@ def get_agent(checkpointer: AsyncPostgresSaver):
     agent = create_agent(model=get_llm(), checkpointer=checkpointer)
     logger.info("LangGraph agent initialized")
     return agent
-
-
-@asynccontextmanager
-async def open_agent():
-    async with AsyncPostgresSaver.from_conn_string(DB_URI) as checkpointer:
-        await checkpointer.setup()
-        yield get_agent(checkpointer=checkpointer)
-
-
-async def main():
-    async with open_agent() as agent:
-        result = await agent.ainvoke(
-            {"messages": [{"role": "user", "content": "Hello!"}]},
-            config={"configurable": {"thread_id": "manual-test"}},
-        )
-        print(result["messages"][-1].content)
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop)
