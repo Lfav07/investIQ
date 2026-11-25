@@ -12,7 +12,7 @@ from pypdf import PdfReader
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / 'data' / 'documents'
-EXCLUDED = {'AVALIACAO-BASE.md', 'tesouro/duvidas.md', 'tesouro/titulos-bancarios.md'}
+EXCLUDED = {'AVALIACAO-BASE.md', 'tesouro/duvidas.md'}
 PIPELINE_VERSION = '3'
 
 
