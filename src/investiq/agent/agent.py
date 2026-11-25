@@ -8,6 +8,11 @@ from langchain.agents import create_agent
 from langchain_ollama import ChatOllama
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
+from investiq.tools.get_cdi_rate import get_cdi_rate
+from investiq.tools.get_ipca import get_ipca
+from investiq.tools.get_selic_rate import get_selic_rate
+from investiq.tools.simulate_cdb import simulate_cdb
+
 logger = logging.getLogger("uvicorn.error").getChild(__name__)
 
 load_dotenv()
@@ -31,6 +36,10 @@ def get_llm() -> ChatOllama:
 
 def get_agent(checkpointer: AsyncPostgresSaver):
     logger.info("Initializing LangGraph agent checkpointer=%s", type(checkpointer).__name__)
-    agent = create_agent(model=get_llm(), checkpointer=checkpointer)
+    agent = create_agent(
+        model=get_llm(),
+        tools=[get_selic_rate, get_cdi_rate, get_ipca, simulate_cdb],
+        checkpointer=checkpointer,
+    )
     logger.info("LangGraph agent initialized")
     return agent
