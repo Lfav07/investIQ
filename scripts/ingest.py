@@ -13,14 +13,18 @@ from pypdf import PdfReader
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / 'data' / 'documents'
 EXCLUDED = {'AVALIACAO-BASE.md', 'tesouro/duvidas.md', 'tesouro/titulos-bancarios.md'}
-PIPELINE_VERSION = '1'
+PIPELINE_VERSION = '3'
 
 
 def sections(path):
     if path.suffix.lower() == '.pdf':
         reader = PdfReader(path)
         for number, page in enumerate(reader.pages, 1):
+            # This reviewed glossary has a cover, contents and a graphical back cover.
+            if path.relative_to(CORPUS).as_posix() == 'fundamentos/glossario_cidadania_financeira.pdf' and (number <= 8 or number == 72):
+                continue
             text = page.extract_text(extraction_mode='layout').strip()
+            text = re.sub(r'(?im)^\s*\d+\s*\n\s*GLOSSÁRIO SIMPLIFICADO DE TERMOS FINANCEIROS\s*\n', '', text).strip()
             if "\ufffd" in text or len(text) < 30:
                 raise ValueError(f'{path}: page {number} has insufficient extracted text')
             yield {'page': number}, text
@@ -41,11 +45,11 @@ def chunks(path, source):
         paragraphs = re.split(r'\n\s*\n', text)
         current = ''
         for paragraph in paragraphs:
-            for start in range(0, len(paragraph), 3000):
-                piece = paragraph[start:start + 3000].strip()
+            for start in range(0, len(paragraph), 1200):
+                piece = paragraph[start:start + 1200].strip()
                 if not piece:
                     continue
-                if current and len(current) + len(piece) + 2 > 3000:
+                if current and len(current) + len(piece) + 2 > 1200:
                     result.append((location, current))
                     current = ''
                 current = (current + '\n\n' + piece).strip()
@@ -58,7 +62,7 @@ def chunks(path, source):
 
 def main():
     load_dotenv(ROOT / '.env')
-    model = os.environ.get('EMBEDDING_MODEL', 'dengcao/Qwen3-Embedding-4B:Q4_K_M')
+    model = os.environ.get('EMBEDDING_MODEL', 'nomic-embed-text')
     embedder = OllamaEmbeddings(model=model, base_url=os.environ.get('OLLAMA_BASE_URL', 'http://localhost:11434'))
     uri = os.environ.get('DB_URI', 'postgresql://postgres:postgres@localhost:5433/langgraph')
     paths = sorted(p for p in CORPUS.rglob('*') if p.is_file() and p.suffix.lower() in {'.md', '.pdf'} and p.relative_to(CORPUS).as_posix() not in EXCLUDED)
@@ -75,9 +79,10 @@ def main():
                     print(f'Unchanged: {source}')
                     continue
                 pieces = chunks(path, source)
-                vectors = embedder.embed_documents([content for _, content in pieces])
-                if len(vectors) != len(pieces) or any(len(v) != 1536 for v in vectors):
-                    raise ValueError(f'{source}: embedding model must return one 1536-dimensional vector per chunk')
+                inputs = [('search_document: ' + content) if model.split(':')[0] in {'nomic-embed-text', 'nomic-embed-text-v2-moe'} else content for _, content in pieces]
+                vectors = embedder.embed_documents(inputs)
+                if len(vectors) != len(pieces) or any(len(v) != 768 for v in vectors):
+                    raise ValueError(f'{source}: embedding model must return one 768-dimensional vector per chunk')
                 conn.execute('DELETE FROM rag.chunks WHERE document_id = %s', (document_id,))
                 for position, ((location, content), vector) in enumerate(zip(pieces, vectors, strict=True)):
                     metadata = {'source': source, 'chunk_id': f'{source}#{position}', 'embedding_model': model, **location}
@@ -88,4 +93,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
 
