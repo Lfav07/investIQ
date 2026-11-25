@@ -14,7 +14,7 @@ CREATE TABLE rag.chunks (
     position integer NOT NULL CHECK (position >= 0),
     content text NOT NULL,
     metadata jsonb NOT NULL,
-    embedding public.vector(1536) NOT NULL,
+    embedding public.vector(768) NOT NULL,
     PRIMARY KEY (document_id, position)
 );
 
