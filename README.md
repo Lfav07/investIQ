@@ -29,6 +29,18 @@ estimativa, não uma garantia. A API FalaZuki solicita atribuição a
 [FalaZuki](https://www.falazuki.com/). A busca RAG será integrada separadamente.
 
 Execute os testes com `uv run python -m unittest discover -s tests -v`.
+
+## Cotações de ações
+
+As tools consultam BRAPI para B3 (`BRAPI_TOKEN`, opcional para os símbolos de
+teste gratuitos), Twelve Data para EUA (`TWELVE_DATA_API_KEY`) e Alpha Vantage
+para China continental e Europa (`ALPHA_VANTAGE_API_KEY`). Configure as chaves
+no ambiente ou no `.env` local, sem versioná-las. A cobertura, os limites e a
+defasagem dependem do plano; Alpha Vantage retorna fechamento diário. Hong Kong
+e ADRs não estão cobertos pela tool chinesa. Confirme com os fornecedores e
+bolsas os direitos de exibição antes de disponibilizar os dados em produção.
+Quando houver mais de um papel ou mercado possível, escolha o símbolo adequado.
+
 ## Corpus ingestion
 
 Run `docker compose up -d postgres` to start PostgreSQL with pgvector. On a fresh volume, Compose automatically runs `scripts/migration.sql`; initialization scripts do not rerun on existing volumes. Set `DB_URI`, `OLLAMA_BASE_URL`, and `EMBEDDING_MODEL` as needed. The default embedding model is `nomic-embed-text` (768 dimensions); run `ollama pull nomic-embed-text` and use the same model when querying, prefixing Nomic queries with `search_query: `. Run `uv run python scripts/ingest.py`.
