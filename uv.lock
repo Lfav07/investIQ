@@ -1070,6 +1070,8 @@ dependencies = [
     { name = "langchain-community" },
     { name = "langchain-ollama" },
     { name = "langgraph-checkpoint-postgres" },
+    { name = "ollama" },
+    { name = "psycopg" },
     { name = "pypdf" },
     { name = "python-dotenv" },
 ]
@@ -1083,6 +1085,8 @@ requires-dist = [
     { name = "langchain-community", specifier = ">=0.4.2" },
     { name = "langchain-ollama", specifier = ">=1.1.0" },
     { name = "langgraph-checkpoint-postgres", specifier = ">=3.2.1" },
+    { name = "ollama", specifier = ">=0.6.3" },
+    { name = "psycopg", specifier = ">=3.3.9" },
     { name = "pypdf", specifier = ">=7.1.1" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
 ]

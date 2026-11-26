@@ -70,7 +70,10 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
             get_agent("checkpointer")
         self.assertEqual(
             [tool.name for tool in create.call_args.kwargs["tools"]],
-            ["get_selic_rate", "get_cdi_rate", "get_ipca", "simulate_cdb"],
+            [
+                "get_selic_rate", "get_cdi_rate", "get_ipca", "simulate_cdb",
+                "search_investment_documents",
+            ],
         )
 
 
