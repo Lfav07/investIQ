@@ -33,7 +33,7 @@ InvestIQ is an educational assistant for Brazilian investors. Keep user-facing c
 
 `GET /` is a simple smoke endpoint. `POST /chat` accepts `message` and an optional UUID `chat_id` and returns `message` and `chat_id`. Omitting `chat_id` starts a new conversation. Reusing the returned ID continues the same LangGraph thread. Keep the async request flow, message validation, and thread identity intact when extending chat.
 
-The agent calls Ollama and checkpoints conversations in PostgreSQL 17. It exposes tools for Selic, CDI, IPCA, and CDB simulations. The same PostgreSQL instance stores corpus embeddings with pgvector. Use the `src/investiq/` package layout for changes. [InvestIQ Core project in Notion](https://app.notion.com/p/41a4ca0b506180b8b252c16622410a7e)
+The agent calls Ollama and checkpoints conversations in PostgreSQL 17. It exposes tools for Selic, CDI, IPCA, CDB simulations, and corpus search. CDB simulations currently delegate to the FalaZuki API using a hypothetical effective annual rate; the provider does not include IOF for redemptions before 30 days. The same PostgreSQL instance stores corpus embeddings with pgvector. Use the `src/investiq/` package layout for changes. [InvestIQ Core project in Notion](https://app.notion.com/p/41a4ca0b506180b8b252c16622410a7e)
 
 ## Corpus ingestion
 

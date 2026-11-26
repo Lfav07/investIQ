@@ -1,16 +1,34 @@
 # InvestIQ
 
-## Run the API on Windows
+Assistente educacional para investidores brasileiros, com API FastAPI, modelo
+Ollama, histórico de conversas no PostgreSQL e busca vetorial em documentos locais.
 
-Use a Selector event loop for the async PostgreSQL checkpointer.
+## Executar localmente
+
+Instale Python 3.13, `uv`, Docker Desktop e Ollama. Na raiz do projeto:
 
 ```powershell
-uv run uvicorn investiq.api.main:app --loop asyncio:SelectorEventLoop
+uv sync --locked
+docker compose up -d postgres
+ollama pull qwen3.5:4b
+ollama pull nomic-embed-text
+uv run --locked python scripts/ingest.py
+uv run --locked uvicorn investiq.api.main:app --loop asyncio:SelectorEventLoop
 ```
+
+No Linux ou macOS, inicie a API com `uv run --locked uvicorn investiq.api.main:app`.
+As configurações opcionais em variáveis de ambiente ou `.env` são
+`OLLAMA_BASE_URL` (padrão `http://localhost:11434`), `OLLAMA_MODEL`
+(`qwen3.5:4b`), `EMBEDDING_MODEL` (`nomic-embed-text`) e `DB_URI`
+(`postgresql://postgres:postgres@localhost:5433/langgraph`).
+
+Em `http://127.0.0.1:8000/docs`, envie uma mensagem a `POST /chat`. A resposta
+inclui um `chat_id` UUID; reutilize-o para continuar a conversa. `GET /` é um
+endpoint simples de verificação. Mensagens vazias e UUIDs inválidos retornam 422.
 
 ## Ferramentas financeiras
 
-O agente registra quatro tools assíncronas. As consultas ao SGS do Banco Central
+O agente registra quatro ferramentas financeiras assíncronas. As consultas ao SGS do Banco Central
 usam JSON, filtram os últimos 90 dias até a data atual em Brasília e mantêm os
 resultados em cache por uma hora por processo. Os retornos incluem `source`,
 `fetched_at`, data de referência e unidade. Falhas retornam um campo `error`.
@@ -26,11 +44,26 @@ Na simulação, `annual_rate` é a taxa efetiva anual hipotética do CDB em
 porcentagem, não o percentual do CDI; a tool não converte CDI em taxa do CDB.
 O fornecedor não inclui IOF nos resgates antes de 30 dias. A simulação é uma
 estimativa, não uma garantia. A API FalaZuki solicita atribuição a
-[FalaZuki](https://www.falazuki.com/). A busca RAG será integrada separadamente.
+[FalaZuki](https://www.falazuki.com/).
 
-Execute os testes com `uv run python -m unittest discover -s tests -v`.
+## Busca no corpus
+
+O agente também utiliza `search_investment_documents` para recuperar até seis
+trechos por distância cosseno no pgvector, filtrados pelo modelo de embedding
+configurado. A ferramenta retorna o conteúdo, metadados e a referência ao arquivo
+e à página ou seção disponível. O prompt orienta o agente a citar os trechos e
+informar quando faltam evidências. Para inspecionar a busca e a resposta do agente,
+com Ollama e o banco indexado em execução:
+
+```powershell
+uv run --locked python -m investiq.rag.retrieval "O que é diversificação de investimentos?"
+uv run --locked python -m investiq.agent.agent "O que é diversificação de investimentos?"
+```
+
+Execute os testes com `uv run --locked python -m unittest discover -s tests -v`.
+
 ## Corpus ingestion
 
-Run `docker compose up -d postgres` to start PostgreSQL with pgvector. On a fresh volume, Compose automatically runs `scripts/migration.sql`; initialization scripts do not rerun on existing volumes. Set `DB_URI`, `OLLAMA_BASE_URL`, and `EMBEDDING_MODEL` as needed. The default embedding model is `nomic-embed-text` (768 dimensions); run `ollama pull nomic-embed-text` and use the same model when querying, prefixing Nomic queries with `search_query: `. Run `uv run python scripts/ingest.py`.
+Run `docker compose up -d postgres` to start PostgreSQL with pgvector. On a fresh volume, Compose automatically runs `scripts/migration.sql`; initialization scripts do not rerun on existing volumes. Set `DB_URI`, `OLLAMA_BASE_URL`, and `EMBEDDING_MODEL` as needed. The default embedding model is `nomic-embed-text` (768 dimensions); run `ollama pull nomic-embed-text` and use the same model when querying. Retrieval automatically prefixes Nomic queries with `search_query: `. Run `uv run --locked python scripts/ingest.py`.
 
 The script processes Markdown sections and PDF pages recursively, skipping the assessment and the Tesouro FAQ flagged for review. For the reviewed glossary, it skips the cover, contents and graphical back cover, and removes repeated headers. It rejects unreadable pages. Changed documents are replaced transactionally and unchanged documents are skipped. Deleted or newly excluded files are not removed automatically from the database. Review source dates and content before relying on indexed material.
