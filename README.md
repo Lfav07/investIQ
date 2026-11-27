@@ -8,10 +8,11 @@ Ollama, histórico de conversas no PostgreSQL e busca vetorial em documentos loc
 Instale Python 3.13, `uv`, Docker Desktop e Ollama. Na raiz do projeto:
 
 ```powershell
-uv sync --locked
 docker compose up -d postgres
 ollama pull qwen3.5:4b
 ollama pull nomic-embed-text
+cd backend
+uv sync --locked
 uv run --locked python scripts/ingest.py
 uv run --locked uvicorn investiq.api.main:app --loop asyncio:SelectorEventLoop
 ```
@@ -25,6 +26,30 @@ As configurações opcionais em variáveis de ambiente ou `.env` são
 Em `http://127.0.0.1:8000/docs`, envie uma mensagem a `POST /chat`. A resposta
 inclui um `chat_id` UUID; reutilize-o para continuar a conversa. `GET /` é um
 endpoint simples de verificação. Mensagens vazias e UUIDs inválidos retornam 422.
+
+## Executar com Docker Compose
+
+Com Docker Desktop e Ollama em execução no computador, baixe os modelos
+`ollama pull qwen3.5:4b` e `ollama pull nomic-embed-text`, e execute:
+
+```powershell
+docker compose up -d --build
+docker compose exec backend python scripts/ingest.py
+```
+
+A interface fica em `http://127.0.0.1:3000` e a API em `http://127.0.0.1:8000/docs`; PostgreSQL continua disponível
+na porta 5433 do computador e mantém os dados no volume `postgres_data`. O
+backend aguarda o banco estar pronto. A migração do corpus é aplicada somente
+na criação de um volume novo. A ingestão é uma etapa explícita e requer Ollama
+acessível pelo contêiner.
+
+Por padrão, o contêiner acessa Ollama em `http://host.docker.internal:11434`.
+Configure Ollama para aceitar conexões vindas do Docker e, se necessário, defina
+`COMPOSE_OLLAMA_BASE_URL` com um endereço acessível ao contêiner. Para um banco
+externo, use `COMPOSE_DB_URI`; `DB_URI` e `OLLAMA_BASE_URL` continuam sendo usados
+na execução local fora do Compose. As variáveis de modelos e chaves das ferramentas
+descritas abaixo podem ser definidas no ambiente ou no `.env` local. A interface
+encaminha as requisições de chat para o backend pela rede do Compose.
 
 ## Ferramentas financeiras
 

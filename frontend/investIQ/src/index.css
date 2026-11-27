@@ -39,6 +39,29 @@
 .theme-dark .composer textarea::placeholder{color:#a1b5a4}
 .theme-dark .error{background:#54342d;color:#ffdbcc}
 .theme-dark .mobile-menu{color:#d6e7d0}
+
+.message-body{min-width:0}
+.markdown-content{color:#345044;font-size:14px;line-height:1.7;overflow-wrap:anywhere}
+.markdown-content p{white-space:normal}
+.markdown-content h1,.markdown-content h2,.markdown-content h3,.markdown-content h4,.markdown-content h5,.markdown-content h6{line-height:1.3;margin:1em 0 .4em;color:inherit}
+.markdown-content ul,.markdown-content ol{padding-left:1.6em;margin:.5em 0}
+.markdown-content li>p{margin:.25em 0}
+.markdown-content a{color:#286a4b;text-decoration:underline;text-underline-offset:2px}
+.markdown-content a:focus-visible{outline:3px solid #d9a93f;outline-offset:3px}
+.markdown-content blockquote{margin:.8em 0;padding:.1em 1em;border-left:3px solid #91b386;color:#536c5a}
+.markdown-content code{font-family:monospace;background:#e9efe3;border-radius:3px;padding:.1em .3em}
+.markdown-content pre{overflow-x:auto;background:#e9efe3;border-radius:4px;padding:12px;line-height:1.5}
+.markdown-content pre code{background:none;padding:0;overflow-wrap:normal}
+.markdown-content img{max-width:100%;height:auto}
+.markdown-table{max-width:100%;overflow-x:auto;margin:.8em 0}
+.markdown-content table{border-collapse:collapse;min-width:100%;text-align:left}
+.markdown-content th,.markdown-content td{border:1px solid #cfdccb;padding:8px 12px;vertical-align:top}
+.markdown-content th{background:#eaf0e3}
+.theme-dark .markdown-content{color:#dce8d9}
+.theme-dark .markdown-content a{color:#b8dcaa}
+.theme-dark .markdown-content blockquote{border-color:#779b72;color:#b8cdb9}
+.theme-dark .markdown-content code,.theme-dark .markdown-content pre,.theme-dark .markdown-content th{background:#2a4031}
+.theme-dark .markdown-content th,.theme-dark .markdown-content td{border-color:#526b57}
 @keyframes text-arrive{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:no-preference){
   .hero-copy .eyebrow,.hero-copy h1,.hero-copy p,.hero-copy .primary-button,.section-heading,.suggestion,.chat-heading>div,.empty-chat,.message{animation:text-arrive .5s ease-out both}
