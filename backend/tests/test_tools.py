@@ -135,7 +135,7 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [tool.name for tool in create.call_args.kwargs["tools"]],
             [
-                "get_selic_rate", "get_cdi_rate", "get_ipca", "simulate_cdb", "simulate_cdb_cdi", "compare_cdb_lci",
+                "get_selic_rate", "get_cdi_rate", "get_ipca", "simulate_cdb", "simulate_cdb_cdi", "compare_investments",
                 "search_investment_documents",
                 "get_stock_quote", "get_us_stock_quote", "get_china_stock",
                 "get_european_stock_quote",

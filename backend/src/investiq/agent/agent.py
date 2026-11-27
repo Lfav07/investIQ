@@ -25,6 +25,7 @@ from investiq.tools.get_us_stock_quote import get_us_stock_quote
 from investiq.tools.search_investment_documents import search_investment_documents
 from investiq.tools.simulate_cdb import simulate_cdb, simulate_cdb_cdi
 from investiq.tools.compare_cdb_lci import compare_cdb_lci
+from investiq.tools.compare_investments import compare_investments
 
 logger = logging.getLogger("uvicorn.error").getChild(__name__)
 
@@ -57,9 +58,16 @@ a reformular a pergunta. Evite acrescentar informações sem respaldo na base.
 Consulte as ferramentas de indicadores para taxas atuais e a ferramenta de simulação para CDB.
 Para CDB expresso em percentual do CDI, use sempre simulate_cdb_cdi com o percentual contratado;
 nunca invente ou calcule a taxa anual e não use simulate_cdb para essa finalidade.
-Para comparar CDB e LCI vinculados ao CDI, use compare_cdb_lci, informando o valor aplicado
-em cada alternativa, os dois percentuais e o prazo em meses. Dois anos equivalem a 24 meses.
-Não use simulate_cdb_cdi para substituir essa comparação. Caso falte algum dado, pergunte.
+Para qualquer comparação de CDB e LCI vinculados ao CDI, use compare_investments uma única vez,
+incluindo TODAS as alternativas pedidas na ordem informada. Se o usuário pedir equivalência de LCI,
+informe equivalent_lci_for com o índice do CDB correspondente. Se faltarem dados, pergunte.
+Use exclusivamente os resultados das ferramentas para cálculos: nunca calcule taxas, impostos,
+diferenças ou equivalência por conta própria. Apresente todas as linhas e diferenças retornadas,
+em tabela quando houver comparação. Informe alíquota, impostos, rendimentos, saldo e taxa anual.
+Explique as premissas, fontes e datas retornadas; juros, regras, riscos e liquidez não são garantias.
+Antes de finalizar, confira a pergunta inteira e execute as ferramentas ainda necessárias. Se não
+puder cumprir algum item, diga claramente qual e por quê. Quando uma ferramenta falhar, não invente
+resultados. Não anuncie raciocínio, passos intermediários ou cálculos próprios ao usuário.
 Confira cada valor, unidade, data e afirmação com a ferramenta ou trecho citado. Não acrescente
 fatos que não estejam no resultado. Se faltar informação, diga que ela não está disponível.
 Para simulação de CDB, apresente somente os campos da ferramenta: principal, annual_rate,
@@ -272,6 +280,8 @@ def get_llm() -> ChatOllama:
         base_url=BASE_URL,
         reasoning=False,
         temperature=0,
+        num_ctx=int(os.getenv("OLLAMA_NUM_CTX", "8192")),
+        num_predict=int(os.getenv("OLLAMA_NUM_PREDICT", "4096")),
     )
     logger.info("Ollama client initialized model=%s", MODEL)
     return llm
@@ -281,11 +291,11 @@ def get_agent(checkpointer: AsyncPostgresSaver):
     logger.info("Initializing LangGraph agent checkpointer=%s", type(checkpointer).__name__)
     agent = create_agent(
         model=get_llm(),
-        tools=[get_selic_rate, get_cdi_rate, get_ipca, simulate_cdb, simulate_cdb_cdi, compare_cdb_lci, search_investment_documents,
+        tools=[get_selic_rate, get_cdi_rate, get_ipca, simulate_cdb, simulate_cdb_cdi, compare_investments, search_investment_documents,
                get_stock_quote, get_us_stock_quote, get_china_stock, get_european_stock_quote],
         checkpointer=checkpointer,
         system_prompt=SYSTEM_PROMPT,
-        middleware=[handle_missing_corpus_evidence, present_b3_quote, present_international_quote, present_cdi_simulation, present_cdb_lci_comparison],
+        middleware=[],
     )
     logger.info("LangGraph agent initialized")
     return agent
