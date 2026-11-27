@@ -189,6 +189,25 @@ mudaram. Se um arquivo indexado for removido do corpus, seus trechos precisam
 ser removidos do banco separadamente. Veja os critérios de seleção na
 [avaliação do corpus](data/documents/AVALIACAO-BASE.md).
 
+## Avaliação do agente
+
+O InvestIQ possui um conjunto versionado de **15 perguntas** para acompanhar a
+qualidade do agente em conceitos de investimentos, fontes, indicadores,
+simulações, cotações e pedidos fora do escopo. Cada caso define ferramentas,
+fatos esperados e critérios de aprovação. As execuções usam a API
+`/direct-chat` e registram respostas e evidências para comparação.
+
+A avaliação orientou melhorias na apresentação de fontes, na fidelidade dos
+resultados financeiros e no tratamento de pedidos personalizados. A execução
+mais recente, com `qwen3.5:4b`, aprovou **15 de 15 casos**; os cálculos de
+CDB e LCI também foram conferidos em testes controlados com referência
+independente. Na Q13, o critério foi atualizado para aceitar a cotação
+identificada como `last_quote_at`, sem classificá-la como fechamento diário.
+
+- [Perguntas](evals/questions.md) e [critérios de avaliação](evals/expected-answer.md).
+- [Avaliação inicial](evals/runs/2026-11-27-result.md), [execução intermediária](evals/runs/2026-11-27-continuacao.md) e [resultado mais recente](evals/runs/2026-11-27-twelve-1718.md).
+- [Teste numérico controlado](backend/tests/test_eval_controlled.py) e [dados das execuções](evals/runs/).
+
 ## API e testes
 
 ### Testar com a aplicação em execução
