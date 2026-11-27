@@ -1,6 +1,6 @@
 from langchain.tools import tool
 
-from backend.src.investiq.tools._http import get_indicator
+from investiq.tools._http import get_indicator
 
 
 @tool

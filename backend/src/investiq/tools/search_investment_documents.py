@@ -7,7 +7,7 @@ from langchain.tools import tool
 from ollama import ResponseError
 from pydantic import Field, StringConstraints
 
-from backend.src.investiq.rag.retrieval import PgVectorRetriever
+from investiq.rag.retrieval import PgVectorRetriever
 
 logger = logging.getLogger(__name__)
 retriever = PgVectorRetriever()

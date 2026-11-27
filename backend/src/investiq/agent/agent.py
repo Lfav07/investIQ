@@ -13,15 +13,15 @@ from langchain.messages import AIMessage, ToolMessage
 from langchain_ollama import ChatOllama
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
-from backend.src.investiq.tools.get_cdi_rate import get_cdi_rate
-from backend.src.investiq.tools.china_stocks import get_china_stock
-from backend.src.investiq.tools.get_european_stock_quote import get_european_stock_quote
-from backend.src.investiq.tools.get_ipca import get_ipca
-from backend.src.investiq.tools.get_selic_rate import get_selic_rate
-from backend.src.investiq.tools.get_stock_quote import get_stock_quote
-from backend.src.investiq.tools.get_us_stock_quote import get_us_stock_quote
-from backend.src.investiq.tools.search_investment_documents import search_investment_documents
-from backend.src.investiq.tools.simulate_cdb import simulate_cdb
+from investiq.tools.get_cdi_rate import get_cdi_rate
+from investiq.tools.china_stocks import get_china_stock
+from investiq.tools.get_european_stock_quote import get_european_stock_quote
+from investiq.tools.get_ipca import get_ipca
+from investiq.tools.get_selic_rate import get_selic_rate
+from investiq.tools.get_stock_quote import get_stock_quote
+from investiq.tools.get_us_stock_quote import get_us_stock_quote
+from investiq.tools.search_investment_documents import search_investment_documents
+from investiq.tools.simulate_cdb import simulate_cdb
 
 logger = logging.getLogger("uvicorn.error").getChild(__name__)
 
