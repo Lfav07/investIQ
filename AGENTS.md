@@ -24,7 +24,7 @@ InvestIQ is an educational assistant for Brazilian investors. Keep user-facing c
 | `src/investiq/api/main.py`                        | FastAPI entry point. The lifespan opens the async PostgreSQL checkpointer, runs `setup()`, and stores one agent on `app.state`.                                |
 | `src/investiq/api/schemas.py`                     | Pydantic request and response models for `POST /chat`.                                                                                                         |
 | `src/investiq/agent/agent.py`                     | Configures Ollama and creates the LangChain agent with the LangGraph checkpointer.                                                                             |
-| `src/investiq/tools/`                             | Async LangChain tools for corpus retrieval, public indicators, and CDB simulations. |
+| `src/investiq/tools/`                             | Async LangChain tools for corpus retrieval, public indicators, CDB simulations, and stock quotes. |
 | `src/investiq/rag/retrieval.py`                    | Async pgvector search for corpus chunks and citation metadata. |
 | `scripts/ingest.py`, `scripts/migration.sql`       | Index the local corpus and define the `rag.documents` and `rag.chunks` tables. |
 | `data/documents/`                                 | Brazilian Portuguese Markdown and PDF source material. Read [the corpus assessment](data/documents/AVALIACAO-BASE.md) before selecting material for ingestion. |
@@ -33,7 +33,7 @@ InvestIQ is an educational assistant for Brazilian investors. Keep user-facing c
 
 `GET /` is a simple smoke endpoint. `POST /chat` accepts `message` and an optional UUID `chat_id` and returns `message` and `chat_id`. Omitting `chat_id` starts a new conversation. Reusing the returned ID continues the same LangGraph thread. Keep the async request flow, message validation, and thread identity intact when extending chat.
 
-The agent calls Ollama and checkpoints conversations in PostgreSQL 17. It exposes tools for Selic, CDI, IPCA, CDB simulations, and corpus search. CDB simulations currently delegate to the FalaZuki API using a hypothetical effective annual rate; the provider does not include IOF for redemptions before 30 days. The same PostgreSQL instance stores corpus embeddings with pgvector. Use the `src/investiq/` package layout for changes. [InvestIQ Core project in Notion](https://app.notion.com/p/41a4ca0b506180b8b252c16622410a7e)
+The agent calls Ollama and checkpoints conversations in PostgreSQL 17. It exposes tools for Selic, CDI, IPCA, CDB simulations, corpus search, and stock quotes for B3, the US, mainland China, and Europe. B3 uses BRAPI, the US uses Twelve Data, and mainland China and Europe use Alpha Vantage. The latter returns daily closes; quote tools report source, collection time, reference time or date, and provider limitations, and return candidates when the listing is ambiguous. CDB simulations currently delegate to the FalaZuki API using a hypothetical effective annual rate; the provider does not include IOF for redemptions before 30 days. The same PostgreSQL instance stores corpus embeddings with pgvector. Use the `src/investiq/` package layout for changes. [InvestIQ Core project in Notion](https://app.notion.com/p/41a4ca0b506180b8b252c16622410a7e)
 
 ## Corpus ingestion
 
@@ -63,6 +63,9 @@ On Linux or macOS, run `uv run --locked uvicorn investiq.api.main:app`. The API 
 | `OLLAMA_MODEL`    | `qwen3.5:4b`                                              |
 | `EMBEDDING_MODEL` | `nomic-embed-text`                                         |
 | `DB_URI`          | `postgresql://postgres:postgres@localhost:5433/langgraph` |
+| `BRAPI_TOKEN`     | Optional BRAPI token; anonymous access is limited by the provider |
+| `TWELVE_DATA_API_KEY` | Required for US stock quotes |
+| `ALPHA_VANTAGE_API_KEY` | Required for mainland China and European stock quotes |
 
 
 ## Implementing the planned MVP
@@ -76,4 +79,4 @@ On Linux or macOS, run `uv run --locked uvicorn investiq.api.main:app`. The API 
 - Run `uv lock --check` after dependency changes. Run `docker compose config --services` after Compose changes.
 - With Ollama and the indexed database running, use `uv run --locked python -m investiq.rag.retrieval "O que é diversificação de investimentos?"` to inspect ranked chunks and their metadata. Pass the same question to `uv run --locked python -m investiq.agent.agent` to inspect the tool result and the agent's answer.
 - For chat changes, open `http://127.0.0.1:8000/docs`, submit a Portuguese message to `POST /chat`, and send a follow-up with the returned `chat_id`. Check that a blank message or malformed UUID yields HTTP 422. Use `GET /` for a basic smoke check once startup completes.
-- Run `uv run --locked python -m unittest discover -s tests` for the financial tools. As RAG and tools land, verify citation accuracy, missing or stale sources, known calculation results and tax boundaries, combined retrieval and calculation, and the response to requests for personalized recommendations. The Notion MVP calls for a 20–30-question evaluation set with numeric checks. [InvestIQ Core project in Notion](https://app.notion.com/p/41a4ca0b506180b8b252c16622410a7e)
+- Run `uv run --locked python -m unittest discover -s tests` for the financial and stock quote tools, including quote presentation and provider error handling. As RAG and tools land, verify citation accuracy, missing or stale sources, known calculation results and tax boundaries, combined retrieval and calculation, and the response to requests for personalized recommendations. The Notion MVP calls for a 20–30-question evaluation set with numeric checks. [InvestIQ Core project in Notion](https://app.notion.com/p/41a4ca0b506180b8b252c16622410a7e)

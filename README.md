@@ -28,7 +28,7 @@ endpoint simples de verificação. Mensagens vazias e UUIDs inválidos retornam 
 
 ## Ferramentas financeiras
 
-O agente registra quatro ferramentas financeiras assíncronas. As consultas ao SGS do Banco Central
+O agente registra ferramentas financeiras assíncronas para indicadores, simulação e cotações. As consultas ao SGS do Banco Central
 usam JSON, filtram os últimos 90 dias até a data atual em Brasília e mantêm os
 resultados em cache por uma hora por processo. Os retornos incluem `source`,
 `fetched_at`, data de referência e unidade. Falhas retornam um campo `error`.
@@ -72,7 +72,12 @@ no ambiente ou no `.env` local, sem versioná-las. A cobertura, os limites e a
 defasagem dependem do plano; Alpha Vantage retorna fechamento diário. Hong Kong
 e ADRs não estão cobertos pela tool chinesa. Confirme com os fornecedores e
 bolsas os direitos de exibição antes de disponibilizar os dados em produção.
-Quando houver mais de um papel ou mercado possível, escolha o símbolo adequado.
+As ferramentas `get_stock_quote`, `get_us_stock_quote`, `get_china_stock` e
+`get_european_stock_quote` pesquisam ativos e consultam cotações. Quando houver
+ambiguidade, escolha entre os candidatos antes da consulta. Os resultados informam
+a fonte e o horário de coleta, além da data ou horário de referência e possíveis
+limitações; a defasagem da cotação dos EUA não é confirmada. A busca chinesa
+exige o ticker completo com sufixo `SHH` ou `SHZ` para consultar o fechamento.
 
 ## Corpus ingestion
 
