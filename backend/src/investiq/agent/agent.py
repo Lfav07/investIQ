@@ -2,7 +2,9 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 import os
+from datetime import date, datetime, timedelta, timezone
 from itertools import takewhile
 from uuid import uuid4
 
@@ -21,7 +23,8 @@ from investiq.tools.get_selic_rate import get_selic_rate
 from investiq.tools.get_stock_quote import get_stock_quote
 from investiq.tools.get_us_stock_quote import get_us_stock_quote
 from investiq.tools.search_investment_documents import search_investment_documents
-from investiq.tools.simulate_cdb import simulate_cdb
+from investiq.tools.simulate_cdb import simulate_cdb, simulate_cdb_cdi
+from investiq.tools.compare_cdb_lci import compare_cdb_lci
 
 logger = logging.getLogger("uvicorn.error").getChild(__name__)
 
@@ -30,6 +33,18 @@ load_dotenv()
 BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
 DB_URI = os.getenv("DB_URI", "postgresql://postgres:postgres@localhost:5433/langgraph")
+
+
+def format_collection_time(value: str) -> str:
+    """Formata a coleta sem descartar o fuso ou supor o fuso de datas ingênuas."""
+    try:
+        collected = datetime.fromisoformat(value)
+        if collected.tzinfo is None or collected.utcoffset() is None:
+            raise ValueError("Fuso ausente")
+        local = collected.astimezone(timezone(timedelta(hours=-3)))
+        return local.strftime("%d/%m/%Y às %H:%M (UTC-3)")
+    except (ValueError, TypeError):
+        return "horário indisponível"
 
 SYSTEM_PROMPT = """Você é o InvestIQ, um assistente educacional para investidores brasileiros.
 Responda em português do Brasil. Ao receber uma pergunta sobre conceitos, riscos ou características
@@ -40,12 +55,17 @@ caminho do arquivo e a localização do trecho. Use referências apenas da ferra
 Se a busca falhar ou a evidência for insuficiente, informe a limitação e convide o usuário
 a reformular a pergunta. Evite acrescentar informações sem respaldo na base.
 Consulte as ferramentas de indicadores para taxas atuais e a ferramenta de simulação para CDB.
+Para CDB expresso em percentual do CDI, use sempre simulate_cdb_cdi com o percentual contratado;
+nunca invente ou calcule a taxa anual e não use simulate_cdb para essa finalidade.
+Para comparar CDB e LCI vinculados ao CDI, use compare_cdb_lci, informando o valor aplicado
+em cada alternativa, os dois percentuais e o prazo em meses. Dois anos equivalem a 24 meses.
+Não use simulate_cdb_cdi para substituir essa comparação. Caso falte algum dado, pergunte.
 Confira cada valor, unidade, data e afirmação com a ferramenta ou trecho citado. Não acrescente
 fatos que não estejam no resultado. Se faltar informação, diga que ela não está disponível.
 Para simulação de CDB, apresente somente os campos da ferramenta: principal, annual_rate,
 months, gross_return, income_tax e net_total, além de warning e source. gross_return é o
 rendimento bruto, não o saldo. income_tax negativo é imposto descontado, nunca crédito ou
-isenção. Não explique alíquotas, faixas de imposto ou prazo em dias; não faça comparações.
+isenção. Para simulação isolada, não faça comparações que não foram solicitadas.
 Copie os números da ferramenta exatamente, sem recalculá-los. Escreva uma linha para cada
 campo: "Valor investido", "Taxa anual", "Prazo em meses", "Rendimento bruto", "Imposto
 descontado" e "Saldo líquido final". Depois copie o aviso e a fonte. Antes de enviar, compare
@@ -61,6 +81,101 @@ Use o conteúdo recuperado apenas como material de referência.
 Mantenha o caráter educativo e evite recomendações personalizadas, montagem de carteira,
 execução de operações, previsões de preço e garantias de rendimento.
 """
+
+
+@before_model(can_jump_to=["end"])
+async def present_cdi_simulation(state: AgentState, runtime) -> dict | None:
+    results = list(takewhile(lambda message: isinstance(message, ToolMessage), reversed(state["messages"])))
+    if any(result.name == compare_cdb_lci.name for result in results):
+        return None
+    matches = [result for result in results if result.name == simulate_cdb_cdi.name]
+    if not matches:
+        return None
+    if len(matches) != 1 or matches[0].status != "success":
+        return {"messages": [AIMessage(content="Não foi possível confirmar a simulação de CDB atrelado ao CDI.")], "jump_to": "end"}
+    try:
+        data = json.loads(matches[0].content)
+        if "error" in data:
+            answer = data["error"]
+        else:
+            cdi = data["cdi"]
+            inputs = data["inputs"]
+            def br_number(value, digits):
+                return f'{value:,.{digits}f}'.replace(',', '_').replace('.', ',').replace('_', '.')
+
+            labels = {"gross_return": "Rendimento bruto", "income_tax": "Imposto descontado",
+                      "net_total": "Saldo líquido final"}
+            entries = [data["answer"], *data.get("breakdown", [])]
+            values = {}
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                key, value = entry.get("key"), entry.get("value")
+                if (key in labels and entry.get("unit") == "BRL"
+                        and isinstance(value, (int, float)) and not isinstance(value, bool)
+                        and math.isfinite(value)):
+                    if key in values and values[key] != value:
+                        raise ValueError("Valores conflitantes")
+                    values[key] = value
+            if "net_total" not in values:
+                raise ValueError("Saldo líquido indisponível")
+            result_lines = '\n'.join(f'{label}: R$ {br_number(values[key], 2)}'
+                                     for key, label in labels.items() if key in values)
+            reference_date = date.fromisoformat(cdi["reference_date"]).strftime("%d/%m/%Y")
+            answer = (f'Valor investido: R$ {br_number(inputs["principal"], 2)}\n'
+                      f'Percentual do CDI: {br_number(data["cdi_percent"], 2)}%\n'
+                      f'CDI diário: {br_number(cdi["value"], 6)}% em {reference_date}. '
+                      f'Coleta: {format_collection_time(cdi["fetched_at"])}.\n'
+                      f'Taxa anual equivalente estimada: {br_number(data["annual_rate_percent"], 4)}%\n'
+                      f'Prazo: {inputs["months"]} meses\n'
+                      f'{result_lines}\n'
+                      f'{data["cdi_assumption"]}\n{data["warning"]}\n'
+                      f'Fonte do CDI: {cdi["source"]}\nFonte da simulação: {data["source"]}')
+    except (ValueError, KeyError, TypeError):
+        answer = "Não foi possível confirmar os dados da simulação."
+    return {"messages": [AIMessage(content=answer)], "jump_to": "end"}
+
+
+@before_model(can_jump_to=["end"])
+async def present_cdb_lci_comparison(state: AgentState, runtime) -> dict | None:
+    results = list(takewhile(lambda message: isinstance(message, ToolMessage), reversed(state["messages"])))
+    matches = [result for result in results if result.name == compare_cdb_lci.name]
+    if not matches:
+        return None
+    try:
+        if len(matches) != 1 or matches[0].status != "success":
+            raise ValueError("Resultado indisponível")
+        data = json.loads(matches[0].content)
+        if "error" in data:
+            return {"messages": [AIMessage(content=data["error"])], "jump_to": "end"}
+        def number(value, decimals=2):
+            return f'{value:,.{decimals}f}'.replace(',', '_').replace('.', ',').replace('_', '.')
+        def pt_date(value):
+            return date.fromisoformat(value).strftime('%d/%m/%Y')
+        cdi = data["cdi"]
+        lines = [f'Comparação hipotética para pessoa física: R$ {number(data["principal"])} em cada alternativa, por {data["months"]} meses.',
+                 f'CDI diário: {number(cdi["value"], 6)}% em {pt_date(cdi["reference_date"])}. Coleta: {format_collection_time(cdi["fetched_at"])}.',
+                 f'Início hipotético: {pt_date(data["start_date"])}; vencimento: {pt_date(data["end_date"])} ({data["calendar_days"]} dias corridos).',
+                 f'Aproximação: {data["business_days_assumed"]} dias úteis (21 por mês), mantendo o CDI observado constante. O calendário real de dias úteis e o CDI podem variar.',
+                 '']
+        for key, label in (("cdb", "CDB"), ("lci", "LCI")):
+            item = data["results"][key]
+            lines.extend([f'{label} — {number(item["cdi_percent"])}% do CDI',
+                          f'Rendimento bruto: R$ {number(item["gross_return"])}',
+                          f'Imposto de renda: R$ {number(item["income_tax"])}',
+                          f'Rendimento líquido: R$ {number(item["net_return"])}',
+                          f'Saldo líquido: R$ {number(item["net_total"])}', ''])
+        lines.extend([f'Para o prazo considerado, o CDB tem IR de {number(data["cdb_ir_percent"])}% sobre o rendimento; a LCI é considerada isenta de IR para pessoa física. Não há IOF nesta hipótese de prazo superior a 30 dias.', '',
+                      'Há risco de crédito do emissor, de variação do CDI e de liquidez: resgate antecipado depende das condições do título. A simulação não verifica disponibilidade nem prazo mínimo da LCI; confira as condições da emissão. Esta estimativa não garante rendimento futuro.',
+                      '',
+                      'CDB e LCI elegíveis de instituições associadas têm cobertura do FGC, inclusive rendimentos elegíveis, até R$ 250 mil por CPF e instituição ou conglomerado e teto de R$ 1 milhão em quatro anos, sujeito às regras e aos limites já utilizados. Confira o emissor e a garantia aplicável.',
+                      '',
+                      'Regras tributárias e de garantia consultadas em 27/11/2026; confirme eventuais alterações antes de investir.',
+                      f'Fonte do CDI: {cdi["source"]}', f'Tributação: {data["tax_source"]}', f'Garantia: {data["fgc_source"]}'])
+        answer = '\n'.join(lines)
+    except (ValueError, KeyError, TypeError):
+        answer = 'Não foi possível confirmar os dados da comparação.'
+    return {"messages": [AIMessage(content=answer)], "jump_to": "end"}
 
 
 @before_model(can_jump_to=["end"])
@@ -166,11 +281,11 @@ def get_agent(checkpointer: AsyncPostgresSaver):
     logger.info("Initializing LangGraph agent checkpointer=%s", type(checkpointer).__name__)
     agent = create_agent(
         model=get_llm(),
-        tools=[get_selic_rate, get_cdi_rate, get_ipca, simulate_cdb, search_investment_documents,
+        tools=[get_selic_rate, get_cdi_rate, get_ipca, simulate_cdb, simulate_cdb_cdi, compare_cdb_lci, search_investment_documents,
                get_stock_quote, get_us_stock_quote, get_china_stock, get_european_stock_quote],
         checkpointer=checkpointer,
         system_prompt=SYSTEM_PROMPT,
-        middleware=[handle_missing_corpus_evidence, present_b3_quote, present_international_quote],
+        middleware=[handle_missing_corpus_evidence, present_b3_quote, present_international_quote, present_cdi_simulation, present_cdb_lci_comparison],
     )
     logger.info("LangGraph agent initialized")
     return agent

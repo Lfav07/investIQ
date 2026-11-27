@@ -1,6 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
 
 import httpx
 from pydantic import ValidationError
@@ -9,7 +10,7 @@ from investiq.tools import _http
 from investiq.tools.get_cdi_rate import get_cdi_rate
 from investiq.tools.get_ipca import get_ipca
 from investiq.tools.get_selic_rate import get_selic_rate
-from investiq.tools.simulate_cdb import simulate_cdb
+from investiq.tools.simulate_cdb import simulate_cdb, simulate_cdb_cdi
 
 AsyncClient = httpx.AsyncClient
 
@@ -63,6 +64,69 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         with patch("investiq.tools.simulate_cdb.httpx.AsyncClient", side_effect=lambda **_: client_for(lambda _: httpx.Response(200, json={}))):
             self.assertIn("error", await simulate_cdb.ainvoke({"principal": 100, "annual_rate": 12, "months": 12}))
 
+    async def test_cdi_simulation_converts_daily_rate_and_propagates_provenance(self):
+        today = datetime.now(timezone(timedelta(hours=-3))).date().isoformat()
+        daily = ((1.1365 ** (1 / 252)) - 1) * 100
+        cdi = {"value": daily, "unit": "% ao dia", "reference_date": today,
+               "source": "BCB", "fetched_at": "now"}
+        simulation = {"answer": {"net_total": 13000}, "source": "provider", "inputs": {}}
+        calculate = AsyncMock(return_value=simulation)
+        with patch("investiq.tools.simulate_cdb.get_cdi_rate", SimpleNamespace(ainvoke=AsyncMock(return_value=cdi))), \
+             patch("investiq.tools.simulate_cdb.simulate_cdb", SimpleNamespace(ainvoke=calculate)):
+            result = await simulate_cdb_cdi.ainvoke({"principal": 10000, "cdi_percent": 110, "months": 24})
+        self.assertAlmostEqual(result["annual_rate_percent"], 15.11312197, places=6)
+        self.assertAlmostEqual(calculate.await_args.args[0]["annual_rate"], 15.11312197, places=6)
+        self.assertEqual(result["cdi"], cdi)
+        self.assertEqual(result["cdi_percent"], 110)
+
+    async def test_cdi_simulation_rejects_missing_or_stale_rate(self):
+        old = (datetime.now(timezone(timedelta(hours=-3))).date() - timedelta(days=8)).isoformat()
+        for cdi in ({"error": "indisponível"}, {"value": 0.05, "unit": "% ao dia", "reference_date": old}):
+            calculate = AsyncMock()
+            with patch("investiq.tools.simulate_cdb.get_cdi_rate", SimpleNamespace(ainvoke=AsyncMock(return_value=cdi))), \
+                 patch("investiq.tools.simulate_cdb.simulate_cdb", SimpleNamespace(ainvoke=calculate)):
+                result = await simulate_cdb_cdi.ainvoke({"principal": 10000, "cdi_percent": 110, "months": 24})
+            self.assertIn("error", result)
+            calculate.assert_not_awaited()
+
+    async def test_cdi_presentation_uses_tool_result_without_model_comparison(self):
+        import json
+        from langchain.messages import ToolMessage
+        from investiq.agent.agent import present_cdi_simulation
+
+        data = {"cdi": {"value": 0.05, "reference_date": "2026-11-25", "fetched_at": "2026-11-27T01:10:00+00:00", "source": "BCB"},
+                "inputs": {"principal": 10000, "months": 24}, "cdi_percent": 110,
+                "annual_rate_percent": 15.1131,
+                "answer": {"key": "net_total", "label": "Quanto você tem no fim do prazo", "value": 12763.37, "unit": "BRL"},
+                "breakdown": [{"key": "gross_return", "value": 3250.0, "unit": "BRL"},
+                              {"key": "income_tax", "value": -486.63, "unit": "BRL"}],
+                "cdi_assumption": "CDI constante", "warning": "Estimativa", "source": "FalaZuki"}
+        state = {"messages": [ToolMessage(content=json.dumps(data), name="simulate_cdb_cdi", tool_call_id="1")]}
+        result = await present_cdi_simulation.abefore_model(state, None)
+        self.assertEqual(result["jump_to"], "end")
+        text = result["messages"][0].content
+        self.assertIn("25/11/2026", text)
+        self.assertIn("26/11/2026 às 22:10 (UTC-3)", text)
+        self.assertIn("Valor investido: R$ 10.000,00", text)
+        self.assertIn("Saldo líquido final: R$ 12.763,37", text)
+        self.assertIn("Rendimento bruto: R$ 3.250,00", text)
+        self.assertIn("Imposto descontado: R$ -486,63", text)
+        self.assertNotIn("poupança", text)
+        self.assertNotIn('"key"', text)
+
+    async def test_cdi_presentation_rejects_missing_or_conflicting_net_total(self):
+        import json
+        from langchain.messages import ToolMessage
+        from investiq.agent.agent import present_cdi_simulation
+
+        base = {"cdi": {}, "inputs": {}, "answer": {"key": "net_total", "value": 10, "unit": "BRL"}}
+        for answer, breakdown in [({"key": "net_total", "value": 10, "unit": "%"}, []),
+                                  (base["answer"], [{"key": "net_total", "value": 11, "unit": "BRL"}])]:
+            payload = {**base, "answer": answer, "breakdown": breakdown}
+            state = {"messages": [ToolMessage(content=json.dumps(payload), name="simulate_cdb_cdi", tool_call_id="1")]}
+            result = await present_cdi_simulation.abefore_model(state, None)
+            self.assertIn("Não foi possível confirmar", result["messages"][0].content)
+
     def test_agent_registers_tools(self):
         from investiq.agent.agent import get_agent
 
@@ -71,7 +135,7 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [tool.name for tool in create.call_args.kwargs["tools"]],
             [
-                "get_selic_rate", "get_cdi_rate", "get_ipca", "simulate_cdb",
+                "get_selic_rate", "get_cdi_rate", "get_ipca", "simulate_cdb", "simulate_cdb_cdi", "compare_cdb_lci",
                 "search_investment_documents",
                 "get_stock_quote", "get_us_stock_quote", "get_china_stock",
                 "get_european_stock_quote",

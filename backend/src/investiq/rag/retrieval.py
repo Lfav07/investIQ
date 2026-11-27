@@ -18,6 +18,7 @@ SEARCH_SQL = """
            embedding OPERATOR(public.<=>) %s::public.vector AS cosine_distance
     FROM rag.chunks
     WHERE metadata->>'embedding_model' = %s
+      AND metadata->>'source' <> 'tesouro/titulos-bancarios.md'
     ORDER BY cosine_distance, document_id, position
     LIMIT %s
 """

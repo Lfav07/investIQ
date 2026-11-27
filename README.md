@@ -39,9 +39,17 @@ resultados em cache por uma hora por processo. Os retornos incluem `source`,
 | `get_cdi_rate` | GET SGS 12 | CDI em % ao dia útil |
 | `get_ipca` | GET SGS 433 | Variação IPCA em % no mês |
 | `simulate_cdb` | POST FalaZuki `/v1/calc/investment-return`: `principal`, `annual_rate`, `months`, `type=cdb` | Resultado, memória de cálculo, premissas e ressalvas do fornecedor |
+| `simulate_cdb_cdi` | GET SGS 12 e POST FalaZuki | Consulta o CDI diário e calcula a taxa anual equivalente para o percentual contratado |
+| `compare_cdb_lci` | GET SGS 12 | Compara resultados de CDB e LCI para pessoa física, com cálculo local e CDI constante |
 
 Na simulação, `annual_rate` é a taxa efetiva anual hipotética do CDB em
-porcentagem, não o percentual do CDI; a tool não converte CDI em taxa do CDB.
+porcentagem, não o percentual do CDI. Para CDB atrelado ao CDI, `simulate_cdb_cdi`
+aplica o percentual à taxa diária e a capitaliza em 252 dias úteis, assumindo o CDI
+constante. Dados com mais de sete dias são recusados.
+No comparativo, a aplicação começa na data da consulta, o vencimento usa meses
+de calendário e a capitalização aproxima 21 dias úteis por mês. Não verifica a
+disponibilidade ou o prazo mínimo da LCI. As fontes e a data de verificação das
+regras tributárias e de garantia são apresentadas na resposta.
 O fornecedor não inclui IOF nos resgates antes de 30 dias. A simulação é uma
 estimativa, não uma garantia. A API FalaZuki solicita atribuição a
 [FalaZuki](https://www.falazuki.com/).
