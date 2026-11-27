@@ -1,119 +1,238 @@
 # InvestIQ
 
-Assistente educacional para investidores brasileiros, com API FastAPI, modelo
-Ollama, histórico de conversas no PostgreSQL e busca vetorial em documentos locais.
+![Home](images/image2.png)
 
-## Executar localmente
+O InvestIQ é um assistente educacional em português do Brasil para quem quer
+entender investimentos. Pelo chat, você pode tirar dúvidas sobre conceitos e
+riscos, consultar indicadores e cotações e simular cenários de renda fixa.
+Recomendações personalizadas, montagem de carteira, execução de ordens e
+previsões de preços ficam fora do escopo.
 
-Instale Python 3.13, `uv`, Docker Desktop e Ollama. Na raiz do projeto:
+| O que você pode fazer | De onde vêm os dados |
+| --- | --- |
+| Perguntar “O que é diversificação de investimentos?” | Documentos locais em Markdown e PDF, com referências à página ou seção quando disponível. |
+| Consultar Selic, CDI e IPCA | Séries do SGS do Banco Central. Os resultados incluem a data de referência e o horário da coleta. |
+| Simular um CDB ou comparar alternativas de CDB e LCI | A simulação de CDB usa o calculador da [FalaZuki](https://www.falazuki.com/), que deixa de fora o IOF de resgates antes de 30 dias. As comparações usam cálculo local com CDI constante. |
+| Consultar cotações da B3, dos EUA, da China continental e da Europa | BRAPI, Twelve Data e Alpha Vantage, respectivamente. Alpha Vantage fornece fechamentos diários para os mercados cobertos. |
 
-```powershell
-docker compose up -d postgres
+![Chat](images/image.png)
+
+## Executar o projeto
+
+Use **Docker Compose** para subir a interface, a API e o banco juntos. Use a
+**execução local** para desenvolver a interface e o backend, com o banco em
+Compose ou instalado no computador. Em ambos os modos, o Ollama roda no
+computador.
+
+### Preparar o Ollama
+
+Instale o Ollama e inicie o aplicativo ou execute `ollama serve` em um terminal
+se o servidor ainda estiver parado. Em outro terminal, baixe os modelos padrão.
+
+```sh
 ollama pull qwen3.5:4b
 ollama pull nomic-embed-text
+ollama list
+```
+
+Para rodar a API em Compose, o Ollama precisa aceitar conexões dos contêineres.
+O endereço padrão usado pelo backend em Compose é
+`http://host.docker.internal:11434`. Se o Ollama estiver escutando apenas no
+loopback, configure `OLLAMA_HOST=0.0.0.0:11434` no ambiente do servidor antes de
+iniciá-lo ou reiniciá-lo. No PowerShell, para iniciar manualmente depois de
+encerrar a instância que estiver usando a porta:
+
+```powershell
+$env:OLLAMA_HOST = "0.0.0.0:11434"
+ollama serve
+```
+
+Em Bash ou Zsh, o equivalente é `OLLAMA_HOST=0.0.0.0:11434 ollama serve`.
+
+### Opção 1 · Docker Compose
+
+Com Docker e Compose disponíveis e o Ollama em execução, rode na raiz do projeto:
+
+```sh
+docker compose up -d --build
+docker compose exec backend python scripts/ingest.py
+docker compose ps
+```
+
+Abra a [interface](http://127.0.0.1:3000) ou o
+[Swagger da API](http://127.0.0.1:8000/docs). O Compose aguarda o PostgreSQL
+ficar pronto antes de iniciar o backend. O banco usa o volume `postgres_data`.
+A migração é aplicada na primeira inicialização do volume, e o segundo comando
+indexa os documentos para habilitar a busca do assistente.
+
+Para acompanhar a inicialização ou os erros, use
+`docker compose logs -f backend`. Para parar os serviços, use
+`docker compose stop`.
+
+### Opção 2 · Frontend e backend locais
+
+Instale Python 3.13, `uv` e Node.js 22 atualizado, com npm. Mantenha o Ollama
+em execução e escolha uma das duas formas de preparar o banco.
+
+**PostgreSQL via Compose.** Na raiz do projeto, suba apenas o banco e confira
+se ele está pronto.
+
+```sh
+docker compose up -d postgres
+docker compose exec postgres pg_isready -U postgres -d langgraph
+```
+
+O backend local usa a porta `5433` publicada pelo Compose. O banco é
+inicializado com a migração quando o volume é criado.
+
+**PostgreSQL instalado no computador.** Com PostgreSQL 17 em execução,
+`pgvector` instalado no servidor e os clientes `createdb` e `psql`
+disponíveis, crie um banco vazio e aplique a migração uma vez a partir
+da raiz. O exemplo usa a porta `5432` e o usuário `postgres`. Use uma conta
+com permissão para criar o banco e a extensão.
+
+```sh
+createdb -h localhost -p 5432 -U postgres langgraph
+psql -h localhost -p 5432 -U postgres -d langgraph -v ON_ERROR_STOP=1 -f backend/scripts/migration.sql
+```
+
+Defina `DB_URI` no terminal que vai executar a ingestão e iniciar a API.
+No PowerShell, por exemplo, use
+`$env:DB_URI = "postgresql://postgres:SUA_SENHA@localhost:5432/langgraph"`,
+substituindo a senha pela do seu banco. Em Bash ou Zsh, use
+`export DB_URI="postgresql://postgres:SUA_SENHA@localhost:5432/langgraph"`.
+
+**Backend.** A partir da raiz, instale as dependências e indexe o corpus.
+No Windows, inicie o Uvicorn com o loop compatível com o driver assíncrono
+do PostgreSQL.
+
+```powershell
 cd backend
 uv sync --locked
 uv run --locked python scripts/ingest.py
 uv run --locked uvicorn investiq.api.main:app --loop asyncio:SelectorEventLoop
 ```
 
-No Linux ou macOS, inicie a API com `uv run --locked uvicorn investiq.api.main:app`.
-As configurações opcionais em variáveis de ambiente ou `.env` são
-`OLLAMA_BASE_URL` (padrão `http://localhost:11434`), `OLLAMA_MODEL`
-(`qwen3.5:4b`), `EMBEDDING_MODEL` (`nomic-embed-text`) e `DB_URI`
-(`postgresql://postgres:postgres@localhost:5433/langgraph`).
+No Linux e macOS, use `uv run --locked uvicorn investiq.api.main:app`
+para iniciar a API.
 
-Em `http://127.0.0.1:8000/docs`, envie uma mensagem a `POST /chat`. A resposta
-inclui um `chat_id` UUID; reutilize-o para continuar a conversa. `GET /` é um
-endpoint simples de verificação. Mensagens vazias e UUIDs inválidos retornam 422.
+**Frontend.** Em outro terminal, a partir da raiz:
 
-## Executar com Docker Compose
-
-Com Docker Desktop e Ollama em execução no computador, baixe os modelos
-`ollama pull qwen3.5:4b` e `ollama pull nomic-embed-text`, e execute:
-
-```powershell
-docker compose up -d --build
-docker compose exec backend python scripts/ingest.py
+```sh
+cd frontend/investIQ
+npm ci
+npm run dev
 ```
 
-A interface fica em `http://127.0.0.1:3000` e a API em `http://127.0.0.1:8000/docs`; PostgreSQL continua disponível
-na porta 5433 do computador e mantém os dados no volume `postgres_data`. O
-backend aguarda o banco estar pronto. A migração do corpus é aplicada somente
-na criação de um volume novo. A ingestão é uma etapa explícita e requer Ollama
-acessível pelo contêiner.
+Abra a [interface de desenvolvimento](http://localhost:5173). O Vite
+encaminha `/chat` à API na porta `8000`. Se o Vite escolher outra porta,
+abra a URL exibida no terminal.
 
-Por padrão, o contêiner acessa Ollama em `http://host.docker.internal:11434`.
-Configure Ollama para aceitar conexões vindas do Docker e, se necessário, defina
-`COMPOSE_OLLAMA_BASE_URL` com um endereço acessível ao contêiner. Para um banco
-externo, use `COMPOSE_DB_URI`; `DB_URI` e `OLLAMA_BASE_URL` continuam sendo usados
-na execução local fora do Compose. As variáveis de modelos e chaves das ferramentas
-descritas abaixo podem ser definidas no ambiente ou no `.env` local. A interface
-encaminha as requisições de chat para o backend pela rede do Compose.
+### Endereços dos serviços
 
-## Ferramentas financeiras
-
-O agente registra ferramentas financeiras assíncronas para indicadores, simulação e cotações. As consultas ao SGS do Banco Central
-usam JSON, filtram os últimos 90 dias até a data atual em Brasília e mantêm os
-resultados em cache por uma hora por processo. Os retornos incluem `source`,
-`fetched_at`, data de referência e unidade. Falhas retornam um campo `error`.
-
-| Tool | Requisição externa | Resposta |
+| Serviço | Frontend e backend locais | Aplicação via Compose |
 | --- | --- | --- |
-| `get_selic_rate` | GET SGS 432 | Meta Selic em % ao ano |
-| `get_cdi_rate` | GET SGS 12 | CDI em % ao dia útil |
-| `get_ipca` | GET SGS 433 | Variação IPCA em % no mês |
-| `simulate_cdb` | POST FalaZuki `/v1/calc/investment-return`: `principal`, `annual_rate`, `months`, `type=cdb` | Resultado, memória de cálculo, premissas e ressalvas do fornecedor |
-| `simulate_cdb_cdi` | GET SGS 12 e POST FalaZuki | Consulta o CDI diário e calcula a taxa anual equivalente para o percentual contratado |
-| `compare_cdb_lci` | GET SGS 12 | Compara resultados de CDB e LCI para pessoa física, com cálculo local e CDI constante |
+| Interface | `http://localhost:5173` | `http://127.0.0.1:3000` (Nginx na porta interna `80`) |
+| API | `http://127.0.0.1:8000` | `http://127.0.0.1:8000` (na rede do Compose, `http://backend:8000`) |
+| Swagger | `http://127.0.0.1:8000/docs` | `http://127.0.0.1:8000/docs` |
+| PostgreSQL | `localhost:5433` via Compose ou `localhost:5432` no exemplo de instalação nativa | `localhost:5433` no computador e `postgres:5432` na rede do Compose |
+| Ollama | `http://localhost:11434` | `http://host.docker.internal:11434` visto pelo backend |
 
-Na simulação, `annual_rate` é a taxa efetiva anual hipotética do CDB em
-porcentagem, não o percentual do CDI. Para CDB atrelado ao CDI, `simulate_cdb_cdi`
-aplica o percentual à taxa diária e a capitaliza em 252 dias úteis, assumindo o CDI
-constante. Dados com mais de sete dias são recusados.
-No comparativo, a aplicação começa na data da consulta, o vencimento usa meses
-de calendário e a capitalização aproxima 21 dias úteis por mês. Não verifica a
-disponibilidade ou o prazo mínimo da LCI. As fontes e a data de verificação das
-regras tributárias e de garantia são apresentadas na resposta.
-O fornecedor não inclui IOF nos resgates antes de 30 dias. A simulação é uma
-estimativa, não uma garantia. A API FalaZuki solicita atribuição a
-[FalaZuki](https://www.falazuki.com/).
+### Configuração
 
-## Busca no corpus
+Para a execução local, a API e a busca carregam `backend/.env`. A ingestão
+local carrega o `.env` da raiz. Se alterar o banco, a URL do Ollama ou o
+modelo de embeddings, exporte os valores no terminal para que API e ingestão
+usem a mesma configuração. Variáveis do processo têm precedência sobre esses
+arquivos. O Compose lê suas variáveis do ambiente ou do `.env` da raiz.
 
-O agente também utiliza `search_investment_documents` para recuperar até seis
-trechos por distância cosseno no pgvector, filtrados pelo modelo de embedding
-configurado. A ferramenta retorna o conteúdo, metadados e a referência ao arquivo
-e à página ou seção disponível. O prompt orienta o agente a citar os trechos e
-informar quando faltam evidências. Para inspecionar a busca e a resposta do agente,
-com Ollama e o banco indexado em execução:
+| Variável | Uso e padrão |
+| --- | --- |
+| `DB_URI` | Banco local da API e da ingestão. Padrão `postgresql://postgres:postgres@localhost:5433/langgraph`. |
+| `COMPOSE_DB_URI` | URI usada pelo backend em Compose. Padrão `postgresql://postgres:postgres@postgres:5432/langgraph`. |
+| `OLLAMA_BASE_URL` | URL do Ollama para a execução local. Padrão `http://localhost:11434`. |
+| `COMPOSE_OLLAMA_BASE_URL` | URL do Ollama acessível ao contêiner. Padrão `http://host.docker.internal:11434`. |
+| `OLLAMA_MODEL` | Modelo do chat. Padrão `qwen3.5:4b`. |
+| `EMBEDDING_MODEL` | Modelo da ingestão e da busca. Padrão `nomic-embed-text`. O esquema espera vetores de 768 dimensões. |
+| `BRAPI_TOKEN` | Chave para cotações da B3. Alguns símbolos podem ser consultados sem chave, conforme a cobertura do provedor. |
+| `TWELVE_DATA_API_KEY` | Chave para cotações nos EUA. |
+| `ALPHA_VANTAGE_API_KEY` | Chave para fechamentos na China continental e na Europa. |
 
-```powershell
+As chaves de cotações são necessárias conforme o mercado consultado.
+Mantenha as credenciais fora do Git. Os ajustes de contexto e geração do
+Ollama estão no [README do backend](backend/README.md).
+
+## Arquitetura e stack
+
+```text
+Interface React no navegador
+  └─ Vite (local) ou Nginx (Compose) encaminha /chat à FastAPI
+       └─ Agente LangChain / LangGraph
+            ├─ Ollama (chat e embeddings)
+            ├─ PostgreSQL + pgvector
+            └─ APIs de indicadores, cotações e simulações
+
+Markdown e PDF → script de ingestão → Ollama (embeddings) → PostgreSQL + pgvector
+```
+
+| Camada | Responsabilidade |
+| --- | --- |
+| [Frontend](frontend/investIQ/) | SPA em React e TypeScript. Vite serve o ambiente de desenvolvimento, e Nginx serve o build no Compose e encaminha `/chat`. TanStack Query gerencia o envio, e Zustand guarda o histórico visível no navegador. |
+| [API](backend/src/investiq/api/) | FastAPI, Pydantic e Uvicorn em Python 3.13. Valida as mensagens, inicia o agente e oferece respostas em NDJSON ou JSON. |
+| [Agente e ferramentas](backend/src/investiq/) | LangChain e LangGraph coordenam o modelo Ollama, a busca em documentos e as ferramentas financeiras. O agente retoma o contexto da conversa pelo `chat_id`. |
+| [Dados](data/documents/) | PostgreSQL 17 guarda os checkpoints do LangGraph. A [ingestão](backend/scripts/ingest.py) divide o corpus em trechos e armazena os embeddings no pgvector. A busca recupera até seis trechos por similaridade, com metadados da fonte. |
+| [GitHub Actions](.github/workflows/backend-ci.yml) | Em pushes, pull requests ou execução manual, o Backend CI sobe PostgreSQL com pgvector, instala as dependências travadas pelo `uv`, executa os testes e verifica `GET /`. Os comandos de frontend e os testes com Ollama podem ser executados localmente. |
+
+Rode a ingestão novamente ao atualizar os documentos ou o modelo de embeddings.
+O script reaproveita documentos inalterados e substitui os trechos dos que
+mudaram. Se um arquivo indexado for removido do corpus, seus trechos precisam
+ser removidos do banco separadamente. Veja os critérios de seleção na
+[avaliação do corpus](data/documents/AVALIACAO-BASE.md).
+
+## API e testes
+
+### Testar com a aplicação em execução
+
+Abra o [Swagger](http://127.0.0.1:8000/docs) ou use o Postman com a URL base
+`http://127.0.0.1:8000`.
+
+| Método e rota | Resposta |
+| --- | --- |
+| `GET /` | HTTP 200 com `{"message":"Hello World"}`. Verifica se a API está acessível. |
+| `POST /direct-chat` | JSON com `message` e `chat_id` após a geração. Falhas de geração retornam HTTP 502. |
+| `POST /chat` | `application/x-ndjson`, um objeto JSON por linha. `start` e `done` carregam o `chat_id`. Entre eles, um `delta` traz a resposta final no campo `message`. Em caso de falha durante a geração, o stream termina com `error` e uma `message`. |
+
+1. Envie `{"message":"O que é diversificação de investimentos?"}` para
+   `POST /direct-chat`.
+2. Copie o `chat_id` retornado e inclua-o no próximo JSON, junto com uma
+   pergunta como “Como isso afeta o risco?”. O mesmo UUID funciona nas duas
+   rotas. Omitir o UUID inicia outra conversa.
+3. Envie uma mensagem em branco ou um `chat_id` malformado e confirme o
+   HTTP 422. O limite da mensagem é de 10.000 caracteres após remover os
+   espaços das extremidades.
+4. Na interface, envie a pergunta, confira a resposta e faça uma pergunta de
+   acompanhamento. Recarregue a página e abra a conversa pelo histórico.
+
+### Testes automatizados
+
+No diretório `backend/`:
+
+```sh
+uv run --locked python -m unittest discover -s tests
+```
+
+No diretório `frontend/investIQ/`, após `npm ci`:
+
+```sh
+npm test
+npm run lint
+npm run build
+```
+
+Para inspecionar os trechos recuperados e a resposta do agente com o Ollama
+e o banco indexado em execução, rode no diretório `backend/`:
+
+```sh
 uv run --locked python -m investiq.rag.retrieval "O que é diversificação de investimentos?"
 uv run --locked python -m investiq.agent.agent "O que é diversificação de investimentos?"
 ```
-
-Execute os testes com `uv run --locked python -m unittest discover -s tests -v`.
-
-
-## Cotações de ações
-
-As tools consultam BRAPI para B3 (`BRAPI_TOKEN`, opcional para os símbolos de
-teste gratuitos), Twelve Data para EUA (`TWELVE_DATA_API_KEY`) e Alpha Vantage
-para China continental e Europa (`ALPHA_VANTAGE_API_KEY`). Configure as chaves
-no ambiente ou no `.env` local, sem versioná-las. A cobertura, os limites e a
-defasagem dependem do plano; Alpha Vantage retorna fechamento diário. Hong Kong
-e ADRs não estão cobertos pela tool chinesa. Confirme com os fornecedores e
-bolsas os direitos de exibição antes de disponibilizar os dados em produção.
-As ferramentas `get_stock_quote`, `get_us_stock_quote`, `get_china_stock` e
-`get_european_stock_quote` pesquisam ativos e consultam cotações. Quando houver
-ambiguidade, escolha entre os candidatos antes da consulta. Os resultados informam
-a fonte e o horário de coleta, além da data ou horário de referência e possíveis
-limitações; a defasagem da cotação dos EUA não é confirmada. A busca chinesa
-exige o ticker completo com sufixo `SHH` ou `SHZ` para consultar o fechamento.
-
-## Corpus ingestion
-
-Run `docker compose up -d postgres` to start PostgreSQL with pgvector. On a fresh volume, Compose automatically runs `scripts/migration.sql`; initialization scripts do not rerun on existing volumes. Set `DB_URI`, `OLLAMA_BASE_URL`, and `EMBEDDING_MODEL` as needed. The default embedding model is `nomic-embed-text` (768 dimensions); run `ollama pull nomic-embed-text` and use the same model when querying. Retrieval automatically prefixes Nomic queries with `search_query: `. Run `uv run --locked python scripts/ingest.py`.
-
-The script processes Markdown sections and PDF pages recursively, skipping the assessment and the Tesouro FAQ flagged for review. For the reviewed glossary, it skips the cover, contents and graphical back cover, and removes repeated headers. It rejects unreadable pages. Changed documents are replaced transactionally and unchanged documents are skipped. Deleted or newly excluded files are not removed automatically from the database. Review source dates and content before relying on indexed material.
