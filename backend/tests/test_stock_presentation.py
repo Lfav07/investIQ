@@ -1,12 +1,27 @@
 import json
 import unittest
+from unittest.mock import patch
 
 from langchain.messages import ToolMessage
 
-from investiq.agent.agent import present_b3_quote, present_international_quote
+from investiq.agent.agent import get_agent, present_b3_quote, present_international_quote
 
 
 class StockPresentationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_quote_presenters_are_registered_on_agent(self):
+        with patch("investiq.agent.agent.get_llm"), patch("investiq.agent.agent.create_agent") as create:
+            get_agent(checkpointer=None)
+        middleware = create.call_args.kwargs["middleware"]
+        self.assertIn(present_b3_quote, middleware)
+        self.assertIn(present_international_quote, middleware)
+
+    async def test_b3_failure_preserves_provider_message(self):
+        payload = {"status": "unavailable", "error": "Cotação indisponível para a credencial ou plano configurado.",
+                   "source": "https://example.org"}
+        result = await present_b3_quote.abefore_model(
+            {"messages": [ToolMessage(content=json.dumps(payload), name="get_stock_quote", tool_call_id="1")]}, None)
+        self.assertIn(payload["error"], result["messages"][0].content)
+
     async def test_b3_candidates_do_not_assign_classes(self):
         payload = {"status": "ambiguous", "candidates": [{"ticker": "PETR3"}, {"ticker": "PETR4"}],
                    "source": "https://example.org"}

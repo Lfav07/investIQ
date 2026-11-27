@@ -70,8 +70,7 @@ def _freshness(result: dict) -> dict:
     result = result.copy()
     market_time = datetime.fromisoformat(result["market_time"])
     result["stale"] = datetime.now(timezone.utc) - market_time > timedelta(hours=24)
-    result["warning"] = ("Cotação pode ter atraso; confira o horário de mercado. "
-                         "O plano gratuito informa atualização a cada 30 minutos.")
+    result["warning"] = "Cotação pode ter atraso; confira o horário de mercado. A atualização depende do plano e da fonte."
     if result["stale"]:
         result["warning"] += " O último horário informado tem mais de 24 horas."
     return result
@@ -91,10 +90,10 @@ async def get_stock_quote(
     asset: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
                      Field(description="Nome da empresa ou ticker específico negociado na B3")],
 ) -> dict:
-    """Consulta cotação de ação da B3, ou pede a classe quando o nome for ambíguo.
+    """Consulta cotação de ação da B3, ou pede esclarecimento quando o nome for ambíguo.
 
     Informe ao usuário ticker, preço, moeda, horário de mercado, fonte e possível atraso.
-    Na busca por nome, apresente os tickers exatamente como retornados e peça uma escolha.
+    Na busca por nome, consulta um resultado único; se houver mais de um, peça uma escolha.
     A fonte de busca não informa a classe de cada ação: não atribua ON, PN ou outra classe.
     """
     query = asset.strip()
@@ -106,7 +105,7 @@ async def get_stock_quote(
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             if not _TICKER.fullmatch(ticker):
-                payload = await _request(client, source, params={"search": query, "type": "stock", "limit": 50})
+                payload = await _request(client, source, params={"search": query, "type": "stock", "limit": 50}, headers=headers)
                 stocks = payload.get("stocks")
                 if not isinstance(stocks, list):
                     raise ValueError("Catálogo inválido")
@@ -119,19 +118,25 @@ async def get_stock_quote(
                         candidates.append(Candidate(ticker=symbol))
                 if not candidates:
                     return _failure("not_found", "Não encontrei ações para esse nome.", source)
-                # A busca é parcial; mesmo um único resultado não prova a identidade desejada.
-                return _failure("ambiguous", "Escolha um dos tickers encontrados. A fonte não informa a classe das ações; não atribua classes aos tickers.", source, candidates)
+                if payload.get("hasNextPage") is True and len(candidates) == 1:
+                    return _failure("unavailable", "A busca retornou mais resultados do que foi possível examinar. Informe o ticker ou refine o nome da empresa.", source)
+                if len(candidates) != 1 or payload.get("hasNextPage") is True:
+                    return _failure("ambiguous", "Escolha um dos tickers encontrados. A fonte não informa a classe das ações; não atribua classes aos tickers.", source, candidates)
+                ticker = candidates[0].ticker
 
-            source = f"{BASE_URL}/quote/{ticker}"
+            source = f"{BASE_URL}/v2/stocks/quote?symbols={ticker}"
             key = (ticker, token_id)
             cached = _cache.get(key)
             if cached and time.monotonic() < cached[0]:
                 return _freshness(cached[1])
-            payload = await _request(client, source, headers=headers)
+            payload = await _request(client, f"{BASE_URL}/v2/stocks/quote", params={"symbols": ticker}, headers=headers)
             results = payload.get("results")
             if not isinstance(results, list) or len(results) != 1:
                 raise ValueError("Cotação ausente ou ambígua")
-            quote = QuotePayload.model_validate(results[0])
+            item = results[0]
+            if not isinstance(item, dict) or item.get("requestedSymbol") != ticker or item.get("symbol") != ticker or item.get("changed") is not False or not isinstance(item.get("data"), dict):
+                raise ValueError("Ticker inconsistente ou alterado")
+            quote = QuotePayload.model_validate({**item["data"], "symbol": item["symbol"]})
             now = datetime.now(timezone.utc)
             if quote.symbol != ticker or quote.regularMarketTime > now + timedelta(minutes=1) or not math.isfinite(quote.regularMarketPrice):
                 raise ValueError("Cotação inconsistente")
@@ -144,8 +149,10 @@ async def get_stock_quote(
             return _freshness(result)
     except httpx.HTTPStatusError as error:
         status = error.response.status_code
-        if status in (401, 403):
-            return _failure("unavailable", "Cotação indisponível para a credencial ou plano configurado.", source)
+        if status == 401:
+            return _failure("unavailable", "A BRAPI não aceitou a autenticação. Verifique se o token está configurado e válido.", source)
+        if status == 403:
+            return _failure("unavailable", "A BRAPI negou o acesso a esta consulta para o plano configurado.", source)
         if status == 404:
             return _failure("not_found", "Ticker não encontrado na fonte.", source)
         if status == 429:

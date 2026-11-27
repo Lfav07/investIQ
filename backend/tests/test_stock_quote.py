@@ -17,7 +17,8 @@ def quote(**changes):
     payload = {"symbol": "PETR4", "longName": "Petrobras PN", "currency": "BRL",
                "regularMarketPrice": 40.5, "regularMarketTime": datetime.now(timezone.utc).isoformat()}
     payload.update(changes)
-    return {"results": [payload]}
+    symbol = payload.pop("symbol")
+    return {"results": [{"requestedSymbol": "PETR4", "symbol": symbol, "changed": False, "data": payload}]}
 
 
 class StockQuoteTests(unittest.IsolatedAsyncioTestCase):
@@ -69,6 +70,26 @@ class StockQuoteTests(unittest.IsolatedAsyncioTestCase):
             {"stock": "PETR4", "name": "Petrobras ON", "type": "stock", "subType": "ON"},
         ]}), "Petrobras")
         self.assertEqual(result["candidates"], [{"ticker": "PETR3"}, {"ticker": "PETR4"}])
+
+    async def test_single_search_result_queries_v2_with_token(self):
+        requests = []
+        def handler(request):
+            requests.append(request)
+            self.assertEqual(request.headers["authorization"], "Bearer secret")
+            if request.url.path.endswith("/quote/list"):
+                return httpx.Response(200, json={"stocks": [{"stock": "BBAS3", "type": "stock"}, {"stock": "BBAS3F", "type": "stock"}], "totalCount": 2, "hasNextPage": False})
+            self.assertEqual(request.url.path, "/api/v2/stocks/quote")
+            self.assertEqual(request.url.params["symbols"], "BBAS3")
+            return httpx.Response(200, json={"results": [{"requestedSymbol": "BBAS3", "symbol": "BBAS3", "changed": False, "data": {"currency": "BRL", "regularMarketPrice": 25.0, "regularMarketTime": datetime.now(timezone.utc).isoformat()}}]})
+        with patch.dict("os.environ", {"BRAPI_TOKEN": "secret"}):
+            result = await self.call(handler, "Banco do Brasil")
+        self.assertEqual((result["status"], result["ticker"]), ("success", "BBAS3"))
+        self.assertEqual(len(requests), 2)
+
+    async def test_single_result_with_more_pages_remains_ambiguous(self):
+        result = await self.call(lambda _: httpx.Response(200, json={"stocks": [{"stock": "BBAS3", "type": "stock"}], "hasNextPage": True}), "Banco")
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("refine", result["error"])
 
     async def test_errors_and_credential_do_not_leak(self):
         for status, expected in [(401, "unavailable"), (403, "unavailable"), (404, "not_found"), (429, "unavailable"), (503, "unavailable")]:

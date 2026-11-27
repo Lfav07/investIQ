@@ -9,7 +9,7 @@ services:
       - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./scripts/migration.sql:/docker-entrypoint-initdb.d/001-migration.sql:ro
+      - ./backend/scripts/migration.sql:/docker-entrypoint-initdb.d/001-migration.sql:ro
 
 volumes:
   postgres_data:

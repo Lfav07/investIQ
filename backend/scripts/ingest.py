@@ -10,9 +10,9 @@ from dotenv import load_dotenv
 from langchain_ollama import OllamaEmbeddings
 from pypdf import PdfReader
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / 'data' / 'documents'
-EXCLUDED = {'AVALIACAO-BASE.md', 'tesouro/duvidas.md'}
+EXCLUDED = {'AVALIACAO-BASE.md', 'tesouro/duvidas.md', 'tesouro/titulos-bancarios.md'}
 PIPELINE_VERSION = '3'
 
 
