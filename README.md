@@ -2,11 +2,15 @@
 
 ![Home](images/image2.png)
 
-O InvestIQ é um assistente educacional em português do Brasil para quem quer
-entender investimentos. Pelo chat, você pode tirar dúvidas sobre conceitos e
-riscos, consultar indicadores e cotações e simular cenários de renda fixa.
-Recomendações personalizadas, montagem de carteira, execução de ordens e
-previsões de preços ficam fora do escopo.
+**Entenda investimentos com um assistente educacional em português do Brasil.**
+
+Pelo chat, tire dúvidas sobre **conceitos e riscos**, consulte **indicadores e
+cotações** e simule **cenários de renda fixa**.
+
+> [!NOTE]
+> O InvestIQ tem finalidade educacional. Recomendações personalizadas,
+> montagem de carteira, execução de ordens e previsões de preços ficam fora
+> do escopo.
 
 | O que você pode fazer | De onde vêm os dados |
 | --- | --- |
