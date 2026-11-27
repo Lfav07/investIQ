@@ -11,7 +11,7 @@ from typing import Annotated, Literal, TypedDict
 import httpx
 from langchain.tools import tool
 from pydantic import Field
-from investiq.tools import _alpha_vantage
+from backend.src.investiq.tools import _alpha_vantage
 
 SOURCE = "https://www.alphavantage.co/query"
 TTL_SECONDS = 3600

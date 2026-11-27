@@ -5,8 +5,8 @@ from time import perf_counter
 from fastapi import FastAPI, Request
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
-from investiq.agent.agent import DB_URI, get_agent
-from investiq.api.schemas import ChatRequest, ChatResponse
+from backend.src.investiq.agent.agent import DB_URI, get_agent
+from backend.src.investiq.api.schemas import ChatRequest, ChatResponse
 
 logger = logging.getLogger("uvicorn.error").getChild(__name__)
 
