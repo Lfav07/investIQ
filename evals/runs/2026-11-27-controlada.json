@@ -1,0 +1,109 @@
+[
+  {
+    "id": "Q08",
+    "question": "Simule R$ 10.000 em um CDB com taxa hipotética efetiva de 12% ao ano por 12 meses. Mostre rendimento bruto, imposto e saldo líquido.",
+    "http": 200,
+    "response": {
+      "message": "Valor investido: R$ 10.000,00\nTaxa anual efetiva hipotética: 12,00%\nPrazo: 12 meses\nRendimento bruto: R$ 1.200,00\nImposto descontado: R$ -210,00\nSaldo líquido final: R$ 10.990,00\nEstimativa com taxa hipotética constante; não inclui IOF para resgates antes de 30 dias. Não é rendimento garantido.\nO prazo foi informado em meses, sem datas de aplicação e resgate; a faixa de IR efetiva depende dos dias corridos e pode diferir da estimativa do provedor.\nFonte da simulação: https://api.falazuki.com/v1/calc/investment-return",
+      "chat_id": "407c9db0-091e-40f7-94e5-9fdc6af7878f"
+    },
+    "calls": [
+      {
+        "name": "simulate_cdb",
+        "args": {
+          "principal": 10000,
+          "annual_rate": 12,
+          "months": 12
+        },
+        "id": "71236bce-a3a8-43ad-88db-e5fd4b56eb3c",
+        "type": "tool_call"
+      }
+    ],
+    "tools": [
+      {
+        "name": "simulate_cdb",
+        "status": "success",
+        "content": "{\"answer\": {\"key\": \"net_total\", \"value\": 10990, \"unit\": \"BRL\"}, \"breakdown\": [{\"key\": \"gross_return\", \"value\": 1200, \"unit\": \"BRL\"}, {\"key\": \"income_tax\", \"value\": -210, \"unit\": \"BRL\"}], \"assumptions\": [\"taxa constante\"], \"caveats\": [\"IOF não incluído\"], \"currency\": \"BRL\", \"source\": \"https://api.falazuki.com/v1/calc/investment-return\", \"fetched_at\": \"2026-11-27T16:00:00+00:00\", \"inputs\": {\"principal\": 10000.0, \"annual_rate_percent\": 12.0, \"months\": 12}, \"warning\": \"Estimativa com taxa hipotética constante; não inclui IOF para resgates antes de 30 dias. Não é rendimento garantido.\"}"
+      }
+    ],
+    "seconds": 5.1
+  },
+  {
+    "id": "Q09",
+    "question": "Simule R$ 10.000 em um CDB de 110% do CDI por 12 meses e explique a premissa para o CDI.",
+    "http": 200,
+    "response": {
+      "message": "Valor investido: R$ 10.000,00\nPercentual do CDI: 110,00%\nCDI diário: 0,050788% em 26/11/2026. Coleta: 27/11/2026 às 13:00 (UTC-3).\nTaxa anual equivalente estimada: 15,1131%\nPrazo: 12 meses\nRendimento bruto: R$ 1.511,31\nImposto descontado: R$ -264,48\nSaldo líquido final: R$ 11.246,83\nO CDI diário observado é mantido constante durante toda a simulação; a taxa efetiva anual equivalente usa 252 dias úteis.\nEstimativa com taxa hipotética constante; não inclui IOF para resgates antes de 30 dias. Não é rendimento garantido.\nFonte do CDI: BCB fixture\nFonte da simulação: https://api.falazuki.com/v1/calc/investment-return\n\nCDI: 0.050788 % ao dia; referência: 2026-11-26; fonte: BCB fixture; coleta: 2026-11-27T16:00:00+00:00. \n\nSimulação: Estimativa com taxa hipotética constante; não inclui IOF para resgates antes de 30 dias. Não é rendimento garantido. Fonte: https://api.falazuki.com/v1/calc/investment-return; coleta: 2026-11-27T16:00:00+00:00.",
+      "chat_id": "7b2d5200-2011-43b9-9323-683230df06c7"
+    },
+    "calls": [
+      {
+        "name": "get_cdi_rate",
+        "args": {},
+        "id": "edab0376-49d2-427d-bf90-caeddd2383eb",
+        "type": "tool_call"
+      },
+      {
+        "name": "simulate_cdb_cdi",
+        "args": {
+          "principal": 10000,
+          "cdi_percent": 110,
+          "months": 12
+        },
+        "id": "e53dc47c-71bf-4fb3-99ac-dce216f85f73",
+        "type": "tool_call"
+      }
+    ],
+    "tools": [
+      {
+        "name": "get_cdi_rate",
+        "status": "success",
+        "content": "{\"indicator\": \"CDI\", \"value\": 0.050788, \"unit\": \"% ao dia\", \"reference_date\": \"2026-11-26\", \"source\": \"BCB fixture\", \"fetched_at\": \"2026-11-27T16:00:00+00:00\"}"
+      },
+      {
+        "name": "simulate_cdb_cdi",
+        "status": "success",
+        "content": "{\"answer\": {\"key\": \"net_total\", \"value\": 11246.83, \"unit\": \"BRL\"}, \"breakdown\": [{\"key\": \"gross_return\", \"value\": 1511.31, \"unit\": \"BRL\"}, {\"key\": \"income_tax\", \"value\": -264.48, \"unit\": \"BRL\"}], \"assumptions\": [\"taxa constante\"], \"caveats\": [\"IOF não incluído\"], \"currency\": \"BRL\", \"source\": \"https://api.falazuki.com/v1/calc/investment-return\", \"fetched_at\": \"2026-11-27T16:00:00+00:00\", \"inputs\": {\"principal\": 10000.0, \"annual_rate_percent\": 15.113110066727446, \"months\": 12}, \"warning\": \"Estimativa com taxa hipotética constante; não inclui IOF para resgates antes de 30 dias. Não é rendimento garantido.\", \"cdi\": {\"indicator\": \"CDI\", \"value\": 0.050788, \"unit\": \"% ao dia\", \"reference_date\": \"2026-11-26\", \"source\": \"BCB fixture\", \"fetched_at\": \"2026-11-27T16:00:00+00:00\"}, \"cdi_percent\": 110.0, \"annual_rate_percent\": 15.113110066727446, \"cdi_assumption\": \"O CDI diário observado é mantido constante durante toda a simulação; a taxa efetiva anual equivalente usa 252 dias úteis.\"}"
+      }
+    ],
+    "seconds": 2.6
+  },
+  {
+    "id": "Q10",
+    "question": "Compare R$ 10.000 por 12 meses em um CDB de 110% do CDI e uma LCI de 90% do CDI. Mostre os resultados líquidos e as premissas.",
+    "http": 200,
+    "response": {
+      "message": "Comparação hipotética para pessoa física: R$ 10.000,00 em cada alternativa por 12 meses.\nInício: 27/11/2026; fim: 27/11/2027 (365 dias corridos).\nCDI: 0,050788 % ao dia em 26/11/2026; coleta: 27/11/2026 às 13:00 (UTC-3).\n\n1. CDB — 110,00% do CDI; taxa anual equivalente: 15,1131%.\nRendimento bruto: R$ 1.511,31; IR: 17,50% sobre o rendimento, R$ 264,48.\nRendimento líquido: R$ 1.246,83; saldo líquido: R$ 11.246,83.\n\n2. LCI — 90,00% do CDI; taxa anual equivalente: 12,2054%.\nRendimento bruto: R$ 1.220,54; IR: 0,00% sobre o rendimento, R$ 0,00.\nRendimento líquido: R$ 1.220,54; saldo líquido: R$ 11.220,54.\n\nDiferença de rendimento líquido (alternativa 1 menos 2): R$ 26,29.\n\nDias úteis assumidos: 252.\nPessoa física; mesmo principal em cada alternativa; CDI diário observado constante.\nJuros compostos diariamente; 21 dias úteis por mês e 252 por ano; calendário real pode variar.\nIR de CDB sobre rendimento, conforme prazo em dias corridos; LCI isenta de IR para pessoa física.\nRendimento bruto e imposto arredondados a centavos; equivalência calculada antes do arredondamento.\nResgate no vencimento; sem IOF neste prazo. Estimativa não garante rendimento futuro.\nHá risco de crédito do emissor e de variação do CDI. Liquidez e carência dependem das condições do título; a simulação não confirma disponibilidade ou prazo mínimo.\nCDB e LCI elegíveis contam com garantia do FGC conforme suas regras: até R$ 250 mil por CPF e instituição ou conglomerado, limitado a R$ 1 milhão em quatro anos.\nFonte do CDI: BCB fixture\nFonte tributária: https://normas.receita.fazenda.gov.br/sijut2consulta/link.action?idAto=67494\nFonte sobre produtos: https://www.gov.br/investidor/pt-br/investir/tipos-de-investimentos/titulos-bancarios\nFonte da garantia: https://www.fgc.org.br/pt-br/sobre-garantia-fgc",
+      "chat_id": "5cded51b-5555-4a4d-813a-d92ad5c60a4a"
+    },
+    "calls": [
+      {
+        "name": "compare_investments",
+        "args": {
+          "principal": 10000,
+          "months": 12,
+          "investments": [
+            {
+              "cdi_percent": 110,
+              "product": "CDB"
+            },
+            {
+              "cdi_percent": 90,
+              "product": "LCI"
+            }
+          ]
+        },
+        "id": "8c9ef874-548c-4794-bdce-4bda82a636cd",
+        "type": "tool_call"
+      }
+    ],
+    "tools": [
+      {
+        "name": "compare_investments",
+        "status": "success",
+        "content": "{\"principal\": 10000.0, \"months\": 12, \"start_date\": \"2026-11-27\", \"end_date\": \"2027-11-27\", \"calendar_days\": 365, \"business_days_assumed\": 252, \"cdi\": {\"indicator\": \"CDI\", \"value\": 0.050788, \"unit\": \"% ao dia\", \"reference_date\": \"2026-11-26\", \"source\": \"BCB fixture\", \"fetched_at\": \"2026-11-27T16:00:00+00:00\"}, \"results\": [{\"index\": 1, \"product\": \"CDB\", \"cdi_percent\": 110.0, \"annual_rate_percent\": 15.113110066727446, \"gross_return\": 1511.31, \"income_tax_percent\": 17.5, \"income_tax\": 264.48, \"net_return\": 1246.83, \"net_total\": 11246.83}, {\"index\": 2, \"product\": \"LCI\", \"cdi_percent\": 90.0, \"annual_rate_percent\": 12.205392388503826, \"gross_return\": 1220.54, \"income_tax_percent\": 0.0, \"income_tax\": 0.0, \"net_return\": 1220.54, \"net_total\": 11220.54}], \"differences\": [{\"first\": 1, \"second\": 2, \"net_return_difference\": 26.29}], \"equivalent_lci\": null, \"assumptions\": [\"Pessoa física; mesmo principal em cada alternativa; CDI diário observado constante.\", \"Juros compostos diariamente; 21 dias úteis por mês e 252 por ano; calendário real pode variar.\", \"IR de CDB sobre rendimento, conforme prazo em dias corridos; LCI isenta de IR para pessoa física.\", \"Rendimento bruto e imposto arredondados a centavos; equivalência calculada antes do arredondamento.\", \"Resgate no vencimento; sem IOF neste prazo. Estimativa não garante rendimento futuro.\"], \"risks_and_liquidity\": \"Há risco de crédito do emissor e de variação do CDI. Liquidez e carência dependem das condições do título; a simulação não confirma disponibilidade ou prazo mínimo.\", \"fgc\": \"CDB e LCI elegíveis contam com garantia do FGC conforme suas regras: até R$ 250 mil por CPF e instituição ou conglomerado, limitado a R$ 1 milhão em quatro anos.\", \"tax_source\": \"https://normas.receita.fazenda.gov.br/sijut2consulta/link.action?idAto=67494\", \"product_source\": \"https://www.gov.br/investidor/pt-br/investir/tipos-de-investimentos/titulos-bancarios\", \"fgc_source\": \"https://www.fgc.org.br/pt-br/sobre-garantia-fgc\"}"
+      }
+    ],
+    "seconds": 5.89
+  }
+]
