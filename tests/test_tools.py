@@ -73,6 +73,8 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
             [
                 "get_selic_rate", "get_cdi_rate", "get_ipca", "simulate_cdb",
                 "search_investment_documents",
+                "get_stock_quote", "get_us_stock_quote", "get_china_stock",
+                "get_european_stock_quote",
             ],
         )
 
