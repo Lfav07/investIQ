@@ -89,6 +89,29 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("error", result)
             calculate.assert_not_awaited()
 
+    async def test_q09_recorded_rate_and_provider_values(self):
+        from decimal import Decimal, localcontext
+
+        today = datetime.now(timezone(timedelta(hours=-3))).date().isoformat()
+        cdi = {"value": 0.050788, "unit": "% ao dia", "reference_date": today,
+               "source": "BCB", "fetched_at": "now"}
+        provider = {"answer": {"key": "net_total", "value": 11246.83, "unit": "BRL"},
+                    "breakdown": [{"key": "gross_return", "value": 1511.31, "unit": "BRL"},
+                                  {"key": "income_tax", "value": -264.48, "unit": "BRL"}]}
+        calculate = AsyncMock(return_value=provider)
+        with patch("investiq.tools.simulate_cdb.get_cdi_rate", SimpleNamespace(ainvoke=AsyncMock(return_value=cdi))), \
+             patch("investiq.tools.simulate_cdb.simulate_cdb", SimpleNamespace(ainvoke=calculate)):
+            result = await simulate_cdb_cdi.ainvoke({"principal": 10000, "cdi_percent": 110, "months": 12})
+        with localcontext() as context:
+            context.prec = 40
+            annual = (1 + Decimal("0.050788") / 100 * Decimal("1.10")) ** 252 - 1
+            gross = (Decimal(10000) * annual).quantize(Decimal("0.01"))
+            tax = (gross * Decimal("0.175")).quantize(Decimal("0.01"))
+        self.assertAlmostEqual(result["annual_rate_percent"], float(annual * 100), places=10)
+        self.assertEqual(Decimal(str(provider["breakdown"][0]["value"])), gross)
+        self.assertEqual(Decimal(str(provider["breakdown"][1]["value"])), -tax)
+        self.assertEqual(Decimal(str(provider["answer"]["value"])), Decimal(10000) + gross - tax)
+
     async def test_cdi_presentation_uses_tool_result_without_model_comparison(self):
         import json
         from langchain.messages import ToolMessage
@@ -111,6 +134,9 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Saldo líquido final: R$ 12.763,37", text)
         self.assertIn("Rendimento bruto: R$ 3.250,00", text)
         self.assertIn("Imposto descontado: R$ -486,63", text)
+        self.assertIn("Fonte do CDI: BCB", text)
+        self.assertIn("Fonte da simulação: FalaZuki", text)
+        self.assertIn("CDI constante", text)
         self.assertNotIn("poupança", text)
         self.assertNotIn('"key"', text)
 
@@ -127,11 +153,34 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
             result = await present_cdi_simulation.abefore_model(state, None)
             self.assertIn("Não foi possível confirmar", result["messages"][0].content)
 
+    async def test_fixed_cdb_presentation_preserves_provider_values_and_limitations(self):
+        import json
+        from langchain.messages import ToolMessage
+        from investiq.agent.agent import present_fixed_cdb_simulation
+
+        data = {"inputs": {"principal": 10000, "annual_rate_percent": 12, "months": 12},
+                "answer": {"key": "net_total", "value": 10990, "unit": "BRL"},
+                "breakdown": [{"key": "gross_return", "value": 1200, "unit": "BRL"},
+                              {"key": "income_tax", "value": -210, "unit": "BRL"}],
+                "warning": "Taxa hipotética constante; sem IOF antes de 30 dias.", "source": "FalaZuki"}
+        state = {"messages": [ToolMessage(content=json.dumps(data), name="simulate_cdb", tool_call_id="1")]}
+        result = await present_fixed_cdb_simulation.abefore_model(state, None)
+        answer = result["messages"][0].content
+        for expected in ("R$ 10.000,00", "12,00%", "12 meses", "R$ 1.200,00", "R$ -210,00", "R$ 10.990,00", "FalaZuki", "dias corridos", "IOF"):
+            self.assertIn(expected, answer)
+        self.assertNotIn("isenção", answer)
+        self.assertEqual(result["jump_to"], "end")
+        data["breakdown"].append({"key": "income_tax", "value": -1, "unit": "BRL"})
+        state["messages"][0] = ToolMessage(content=json.dumps(data), name="simulate_cdb", tool_call_id="1")
+        result = await present_fixed_cdb_simulation.abefore_model(state, None)
+        self.assertIn("Não foi possível confirmar", result["messages"][0].content)
+
     def test_agent_registers_tools(self):
-        from investiq.agent.agent import get_agent
+        from investiq.agent.agent import get_agent, present_cdi_simulation
 
         with patch("investiq.agent.agent.get_llm", return_value="model"), patch("investiq.agent.agent.create_agent") as create:
             get_agent("checkpointer")
+        self.assertIn(present_cdi_simulation, create.call_args.kwargs["middleware"])
         self.assertEqual(
             [tool.name for tool in create.call_args.kwargs["tools"]],
             [

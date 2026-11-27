@@ -1,12 +1,33 @@
 import unittest
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from investiq.tools.compare_investments import compare_investments
+from investiq.agent.agent import present_investment_comparison
+from langchain.messages import ToolMessage
 
 
 class MultiInvestmentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_q10_values_and_presentation(self):
+        today = datetime.now(timezone(timedelta(hours=-3))).date().isoformat()
+        cdi = {"value": 0.050788, "unit": "% ao dia", "reference_date": today,
+               "source": "BCB", "fetched_at": "2026-11-27T16:21:02+00:00"}
+        args = {"principal": 10000, "months": 12, "investments": [
+            {"product": "CDB", "cdi_percent": 110}, {"product": "LCI", "cdi_percent": 90}]}
+        with patch("investiq.tools.compare_investments.get_cdi_rate", SimpleNamespace(ainvoke=AsyncMock(return_value=cdi))):
+            data = await compare_investments.ainvoke(args)
+        self.assertEqual([(x["gross_return"], x["income_tax"], x["net_return"], x["net_total"]) for x in data["results"]],
+                         [(1511.31, 264.48, 1246.83, 11246.83), (1220.54, 0.0, 1220.54, 11220.54)])
+        self.assertEqual(data["differences"][0]["net_return_difference"], 26.29)
+        message = ToolMessage(content=json.dumps(data), name="compare_investments", tool_call_id="1")
+        result = await present_investment_comparison.abefore_model({"messages": [message]}, None)
+        answer = result["messages"][0].content
+        for expected in ("17,50% sobre o rendimento", "R$ 1.246,83", "R$ 11.220,54", "R$ 26,29", "252", "BCB", "constante"):
+            self.assertIn(expected, answer)
+        self.assertNotIn("inferiores a 30 dias", answer)
+
     async def test_three_products_differences_and_compound_equivalence(self):
         today = datetime.now(timezone(timedelta(hours=-3))).date().isoformat()
         cdi = {"value": 0.050788, "unit": "% ao dia", "reference_date": today, "source": "BCB", "fetched_at": "now"}

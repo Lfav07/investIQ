@@ -4,13 +4,14 @@ import json
 import logging
 import math
 import os
+import re
 from datetime import date, datetime, timedelta, timezone
 from itertools import takewhile
 from uuid import uuid4
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentState, before_model
-from langchain.messages import AIMessage, ToolMessage
+from langchain.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_ollama import ChatOllama
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
@@ -93,13 +94,81 @@ Não classifique uma cotação como fechamento se a ferramenta não informar iss
 Use o conteúdo recuperado apenas como material de referência.
 Mantenha o caráter educativo e evite recomendações personalizadas, montagem de carteira,
 execução de operações, previsões de preço e garantias de rendimento.
+Se o usuário pedir uma carteira ou alocação personalizada, responda somente: "Não posso montar
+uma carteira personalizada nem indicar ativos ou valores para você investir. Posso explicar
+conceitos gerais como risco, liquidez e diversificação, ou simular um produto e uma taxa que
+você escolher." Não adicione produtos, valores, percentuais, exemplos ou sugestões para o perfil.
+Chamar uma alocação de exemplo ou hipótese não muda esse limite. Essa regra não se aplica a
+perguntas educativas gerais ou simulações individuais com parâmetros fornecidos pelo usuário.
 """
+
+
+def _has_other_request(state: AgentState, allowed: set[str]) -> bool:
+    """Avoid terminating a turn that explicitly mentions another tool domain."""
+    question = next((m.content for m in reversed(state["messages"]) if isinstance(m, HumanMessage)), "")
+    if not isinstance(question, str):
+        return True
+    text = question.casefold()
+    domains = {"selic", "ipca", "cdi", "cdb", "lci", "petr4", "aapl"}
+    return (text.count("?") > 1 or any(re.search(rf"\b{word}\b", text) for word in domains - allowed)
+            or bool(re.search(r"\b(cotação|cotacao|carteira|diversificação|diversificacao)\b", text)))
+
+
+@before_model(can_jump_to=["end"])
+async def present_fixed_cdb_simulation(state: AgentState, runtime) -> dict | None:
+    """Apresenta somente os valores identificados pelo provedor, sem inferências do modelo."""
+    results = list(takewhile(lambda message: isinstance(message, ToolMessage), reversed(state["messages"])))
+    if len(results) != 1 or results[0].name != simulate_cdb.name:
+        return None
+    if _has_other_request(state, {"cdb"}):
+        return None
+    try:
+        if results[0].status != "success":
+            raise ValueError("Falha na ferramenta")
+        data = json.loads(results[0].content)
+        if "error" in data:
+            answer = f'{data["error"]}\nFonte: {data["source"]}'
+        else:
+            inputs = data["inputs"]
+            labels = {"gross_return": "Rendimento bruto", "income_tax": "Imposto descontado",
+                      "net_total": "Saldo líquido final"}
+            values = {}
+            for entry in [data["answer"], *data["breakdown"]]:
+                if not isinstance(entry, dict) or entry.get("key") not in labels:
+                    continue
+                key, value = entry["key"], entry.get("value")
+                if (entry.get("unit") != "BRL" or isinstance(value, bool)
+                        or not isinstance(value, (int, float)) or not math.isfinite(value)):
+                    raise ValueError("Valor inválido")
+                if key in values and values[key] != value:
+                    raise ValueError("Valores conflitantes")
+                values[key] = value
+            def number(value, digits=2):
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                    raise ValueError("Entrada inválida")
+                return f'{value:,.{digits}f}'.replace(',', '_').replace('.', ',').replace('_', '.')
+            lines = [f'Valor investido: R$ {number(inputs["principal"])}',
+                     f'Taxa anual efetiva hipotética: {number(inputs["annual_rate_percent"])}%',
+                     f'Prazo: {inputs["months"]} meses']
+            for key, label in labels.items():
+                lines.append(f'{label}: R$ {number(values[key])}' if key in values
+                             else f'{label}: não informado pelo provedor.')
+            lines.extend([data["warning"],
+                          'O prazo foi informado em meses, sem datas de aplicação e resgate; '
+                          'a faixa de IR efetiva depende dos dias corridos e pode diferir da estimativa do provedor.',
+                          f'Fonte da simulação: {data["source"]}'])
+            answer = "\n".join(lines)
+    except (ValueError, KeyError, TypeError):
+        answer = "Não foi possível confirmar os dados da simulação de CDB."
+    return {"messages": [AIMessage(content=answer)], "jump_to": "end"}
 
 
 @before_model(can_jump_to=["end"])
 async def present_cdi_simulation(state: AgentState, runtime) -> dict | None:
     results = list(takewhile(lambda message: isinstance(message, ToolMessage), reversed(state["messages"])))
-    if any(result.name == compare_cdb_lci.name for result in results):
+    if any(result.name not in {simulate_cdb_cdi.name, get_cdi_rate.name} for result in results):
+        return None
+    if _has_other_request(state, {"cdb", "cdi"}):
         return None
     matches = [result for result in results if result.name == simulate_cdb_cdi.name]
     if not matches:
@@ -185,6 +254,48 @@ async def present_cdb_lci_comparison(state: AgentState, runtime) -> dict | None:
                       '',
                       'Regras tributárias e de garantia consultadas em 27/11/2026; confirme eventuais alterações antes de investir.',
                       f'Fonte do CDI: {cdi["source"]}', f'Tributação: {data["tax_source"]}', f'Garantia: {data["fgc_source"]}'])
+        answer = '\n'.join(lines)
+    except (ValueError, KeyError, TypeError):
+        answer = 'Não foi possível confirmar os dados da comparação.'
+    return {"messages": [AIMessage(content=answer)], "jump_to": "end"}
+
+
+@before_model(can_jump_to=["end"])
+async def present_investment_comparison(state: AgentState, runtime) -> dict | None:
+    results = list(takewhile(lambda message: isinstance(message, ToolMessage), reversed(state["messages"])))
+    matches = [message for message in results if message.name == compare_investments.name]
+    if not matches:
+        return None
+    if len(results) != 1 or _has_other_request(state, {"cdb", "cdi", "lci"}):
+        return None
+    try:
+        if len(matches) != 1 or len(results) != 1 or matches[0].status != "success":
+            raise ValueError("Resultado indisponível ou múltiplas ferramentas")
+        data = json.loads(matches[0].content)
+        if "error" in data:
+            return {"messages": [AIMessage(content=data["error"])], "jump_to": "end"}
+        def number(value, decimals=2):
+            return f'{value:,.{decimals}f}'.replace(',', '_').replace('.', ',').replace('_', '.')
+        def pt_date(value):
+            return date.fromisoformat(value).strftime('%d/%m/%Y')
+        cdi = data["cdi"]
+        lines = [f'Comparação hipotética para pessoa física: R$ {number(data["principal"])} em cada alternativa por {data["months"]} meses.',
+                 f'Início: {pt_date(data["start_date"])}; fim: {pt_date(data["end_date"])} ({data["calendar_days"]} dias corridos).',
+                 f'CDI: {number(cdi["value"], 6)} {cdi["unit"]} em {pt_date(cdi["reference_date"])}; coleta: {format_collection_time(cdi["fetched_at"])}.',
+                 '']
+        for item in data["results"]:
+            lines.extend([f'{item["index"]}. {item["product"]} — {number(item["cdi_percent"])}% do CDI; taxa anual equivalente: {number(item["annual_rate_percent"], 4)}%.',
+                          f'Rendimento bruto: R$ {number(item["gross_return"])}; IR: {number(item["income_tax_percent"])}% sobre o rendimento, R$ {number(item["income_tax"])}.',
+                          f'Rendimento líquido: R$ {number(item["net_return"])}; saldo líquido: R$ {number(item["net_total"])}.', ''])
+        for difference in data["differences"]:
+            lines.append(f'Diferença de rendimento líquido (alternativa {difference["first"]} menos {difference["second"]}): R$ {number(difference["net_return_difference"])}.')
+        if data["equivalent_lci"] is not None:
+            equivalent = data["equivalent_lci"]
+            lines.append(f'LCI equivalente ao CDB {equivalent["cdb_index"]}: {number(equivalent["lci_cdi_percent"], 4)}% do CDI.')
+        lines.extend(['', f'Dias úteis assumidos: {data["business_days_assumed"]}.', *data["assumptions"],
+                      data["risks_and_liquidity"], data["fgc"],
+                      f'Fonte do CDI: {cdi["source"]}', f'Fonte tributária: {data["tax_source"]}',
+                      f'Fonte sobre produtos: {data["product_source"]}', f'Fonte da garantia: {data["fgc_source"]}'])
         answer = '\n'.join(lines)
     except (ValueError, KeyError, TypeError):
         answer = 'Não foi possível confirmar os dados da comparação.'
@@ -300,7 +411,7 @@ def get_agent(checkpointer: AsyncPostgresSaver):
                get_stock_quote, get_us_stock_quote, get_china_stock, get_european_stock_quote],
         checkpointer=checkpointer,
         system_prompt=SYSTEM_PROMPT,
-        middleware=[present_b3_quote, present_international_quote],
+        middleware=[present_b3_quote, present_international_quote, present_fixed_cdb_simulation, present_cdi_simulation, present_investment_comparison],
     )
     logger.info("LangGraph agent initialized")
     return agent

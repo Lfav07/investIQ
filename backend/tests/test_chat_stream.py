@@ -1,11 +1,14 @@
 import json
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
-from langchain.messages import AIMessage, AIMessageChunk, ToolMessage
+from langchain.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 
-from investiq.api.main import app
+from investiq.api.main import app, _check_corpus_references, _tool_evidence, _repair_corpus_references, _remove_unsolicited_fgc, _correct_simulation_tax
+from investiq.agent.agent import _has_other_request
 
 
 class FakeAgent:
@@ -25,7 +28,59 @@ class FakeAgent:
             raise RuntimeError("private failure")
 
 
+class CorpusRepairTests(unittest.IsolatedAsyncioTestCase):
+    async def test_repair_checks_literal_quote_and_location(self):
+        result = ToolMessage(name="search_investment_documents", tool_call_id="1", content=json.dumps({"chunks": [{"citation": "base.md, seção A", "content": "Uma frase suficientemente longa\n  para ser selecionada e verificável."}]}))
+        payload = {"indices": [1]}
+        llm = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content=json.dumps(payload))))
+        with patch('investiq.api.main.get_llm', return_value=SimpleNamespace(bind=lambda **kwargs: llm)):
+            answer = await _repair_corpus_references("Resposta\nFonte — inventada", [result], "Pergunta?")
+            self.assertIn("Fonte — base.md, seção A", answer)
+            self.assertIn("Uma frase suficientemente longa para ser selecionada e verificável.", answer)
+            self.assertNotIn("Resposta", answer)
+            payload['indices'] = [2]
+            llm.ainvoke.return_value = AIMessage(content=json.dumps(payload))
+            answer = await _repair_corpus_references("Resposta\nFonte — inventada", [result], "Pergunta?")
+            self.assertIn("Não foi possível", answer)
+
+
 class ChatStreamTests(unittest.TestCase):
+    def test_negative_tax_is_not_described_as_credit(self):
+        result = ToolMessage(name="simulate_cdb", tool_call_id="1", content=json.dumps({"breakdown": [{"key": "income_tax", "unit": "BRL", "value": -210}]}))
+        answer = _correct_simulation_tax("Imposto: -210 (isenção pelo prazo).\nSaldo: 10990.", [result])
+        self.assertIn("Imposto descontado: R$ 210,00", answer)
+        self.assertNotIn("isenção", answer)
+        self.assertIn("Saldo: 10990", answer)
+
+    def test_unrequested_fgc_claim_removed_from_composite_response(self):
+        results = [ToolMessage(name="simulate_cdb", tool_call_id="1", content="{}"), ToolMessage(name="get_stock_quote", tool_call_id="2", content="{}")]
+        answer = "Simulação disponível. CDB tem garantia FGC até R$ 250 mil. Cotação disponível."
+        filtered = _remove_unsolicited_fgc(answer, results, "Simule e consulte PETR4")
+        self.assertIn("Simulação disponível", filtered)
+        self.assertIn("Cotação disponível", filtered)
+        self.assertNotIn("FGC", filtered)
+        self.assertEqual(_remove_unsolicited_fgc(answer, results, "E a garantia do FGC?"), answer)
+
+    def test_simulation_does_not_short_circuit_known_composite_request(self):
+        state = {"messages": [HumanMessage(content="Simule um CDB e informe a cotação de PETR4.")]}
+        self.assertTrue(_has_other_request(state, {"cdb"}))
+        self.assertFalse(_has_other_request({"messages": [HumanMessage(content="Simule um CDB por 12 meses.")]}, {"cdb"}))
+
+    def test_corpus_reference_check_only_validates_identity(self):
+        tool = ToolMessage(name="search_investment_documents", tool_call_id="1", content=json.dumps({"chunks": [{"citation": "base.md, seção A", "content": "Evidência"}]}))
+        self.assertEqual(_check_corpus_references("Resposta\nFonte — base.md, seção A", [tool]), "Resposta\nFonte — base.md, seção A")
+        self.assertIn("Não foi possível", _check_corpus_references("Resposta\nFonte — inventada", [tool]))
+        self.assertEqual(_tool_evidence([tool]), [])
+        other = ToolMessage(name="other", tool_call_id="2", content="{}")
+        self.assertEqual(_check_corpus_references("Resposta mista", [tool, other]), "Resposta mista")
+
+    def test_indicator_evidence_keeps_source_unit_and_collection(self):
+        payload = {"indicator": "CDI", "value": 0.05, "unit": "% ao dia", "reference_date": "2026-11-26", "source": "BCB", "fetched_at": "2026-11-27T12:00:00Z"}
+        result = _tool_evidence([ToolMessage(name="get_cdi_rate", tool_call_id="1", content=json.dumps(payload))])
+        self.assertEqual(len(result), 1)
+        for item in ("0.05", "% ao dia", "2026-11-26", "BCB", "2026-11-27T12:00:00Z"):
+            self.assertIn(item, result[0])
+
     def setUp(self):
         self.agent = FakeAgent()
         app.state.agent = self.agent
