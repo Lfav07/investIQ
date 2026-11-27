@@ -12,6 +12,9 @@ jobs:
   backend:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
     env:
       DB_URI: postgresql://postgres:postgres@127.0.0.1:5433/langgraph
     services:
