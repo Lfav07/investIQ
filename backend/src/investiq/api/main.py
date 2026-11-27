@@ -3,13 +3,13 @@ import json
 from contextlib import asynccontextmanager
 from time import perf_counter
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from langchain.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from investiq.agent.agent import DB_URI, get_agent
-from investiq.api.schemas import ChatRequest
+from investiq.api.schemas import ChatRequest, ChatResponse
 
 logger = logging.getLogger("uvicorn.error").getChild(__name__)
 
@@ -84,8 +84,7 @@ def _event(**data: str) -> str:
     return json.dumps(data, ensure_ascii=False) + "\n"
 
 
-@app.post("/chat", response_class=StreamingResponse, responses={200: {"content": {"application/x-ndjson": {}}}})
-async def chat(body: ChatRequest, request: Request):
+def _chat_events(body: ChatRequest, request: Request):
     started = perf_counter()
     logger.info("Chat request started chat_id=%s", body.chat_id)
     chat_id = str(body.chat_id)
@@ -143,4 +142,22 @@ async def chat(body: ChatRequest, request: Request):
         logger.info("Chat request completed chat_id=%s duration_ms=%.1f", chat_id, (perf_counter() - started) * 1000)
         yield _event(type="done", chat_id=chat_id)
 
-    return StreamingResponse(events(), media_type="application/x-ndjson")
+    return events()
+
+
+@app.post("/chat", response_class=StreamingResponse, responses={200: {"content": {"application/x-ndjson": {}}}})
+async def chat(body: ChatRequest, request: Request):
+    return StreamingResponse(_chat_events(body, request), media_type="application/x-ndjson")
+
+
+@app.post("/direct-chat", response_model=ChatResponse)
+async def direct_chat(body: ChatRequest, request: Request):
+    """Return the completed answer as a single JSON object."""
+    answer = []
+    async for line in _chat_events(body, request):
+        event = json.loads(line)
+        if event["type"] == "delta":
+            answer.append(event["message"])
+        elif event["type"] == "error":
+            raise HTTPException(status_code=502, detail=event["message"])
+    return ChatResponse(message="".join(answer), chat_id=body.chat_id)

@@ -103,5 +103,24 @@ class ChatStreamTests(unittest.TestCase):
             self.assertEqual(self.client.post("/chat", json=body).status_code, 422)
         self.assertEqual(self.agent.calls, [])
 
+    def test_direct_chat_returns_json_and_continues_thread(self):
+        response = self.client.post("/direct-chat", json={"message": "  Oi  "})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "application/json")
+        chat_id = UUID(response.json()["chat_id"])
+        self.assertEqual(response.json(), {"message": "Olá!", "chat_id": str(chat_id)})
+        followup = self.client.post("/direct-chat", json={"message": "E depois?", "chat_id": str(chat_id)})
+        self.assertEqual(followup.json()["chat_id"], str(chat_id))
+        self.assertEqual(self.agent.calls[1][1]["configurable"]["thread_id"], chat_id)
+
+    def test_direct_chat_errors_and_validation(self):
+        for body in ({"message": "  "}, {"message": "Oi", "chat_id": "invalid"}):
+            self.assertEqual(self.client.post("/direct-chat", json=body).status_code, 422)
+        self.assertEqual(self.agent.calls, [])
+        app.state.agent = FakeAgent(fail=True)
+        response = self.client.post("/direct-chat", json={"message": "Oi"})
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("private failure", response.text)
+
     def test_root(self):
         self.assertEqual(self.client.get("/").json(), {"message": "Hello World"})
