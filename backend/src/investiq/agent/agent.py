@@ -8,13 +8,13 @@ from datetime import date, datetime, timedelta, timezone
 from itertools import takewhile
 from uuid import uuid4
 
-from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentState, before_model
 from langchain.messages import AIMessage, ToolMessage
 from langchain_ollama import ChatOllama
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
+from investiq.config import load_config
 from investiq.tools.get_cdi_rate import get_cdi_rate
 from investiq.tools.china_stocks import get_china_stock
 from investiq.tools.get_european_stock_quote import get_european_stock_quote
@@ -29,7 +29,7 @@ from investiq.tools.compare_investments import compare_investments
 
 logger = logging.getLogger("uvicorn.error").getChild(__name__)
 
-load_dotenv()
+load_config()
 
 BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
@@ -53,6 +53,9 @@ de investimentos, sua primeira ação é chamar a ferramenta search_investment_d
 Baseie a resposta nos trechos pertinentes retornados pela ferramenta. Termine com uma linha
 iniciada por "Fonte — " e copie o valor textual completo do campo citation. O valor contém o
 caminho do arquivo e a localização do trecho. Use referências apenas da ferramenta.
+Responda diretamente à pergunta, sem prefácios sobre o processo de busca ou consulta, como
+"Com base nas informações da base de conhecimento" ou expressões semelhantes. Cite as fontes
+conforme instruído e informe limitações quando a evidência for insuficiente ou indisponível.
 Se a busca falhar ou a evidência for insuficiente, informe a limitação e convide o usuário
 a reformular a pergunta. Evite acrescentar informações sem respaldo na base.
 Consulte as ferramentas de indicadores para taxas atuais e a ferramenta de simulação para CDB.
@@ -80,7 +83,9 @@ descontado" e "Saldo líquido final". Depois copie o aviso e a fonte. Antes de e
 cada linha com seu campo correspondente; se não conseguir confirmar um valor, omita-o e diga
 que ele não pôde ser confirmado. Não acrescente explicações após o valor do imposto.
 Para cotações de ações, use a ferramenta da B3, EUA, China ou Europa correspondente.
-Use os candidatos retornados para pedir esclarecimento quando houver ambiguidade de ticker,
+Quando o usuário pedir para tentar novamente, chame novamente a ferramenta apropriada
+usando o ativo e mercado do contexto; uma falha anterior não impede nova tentativa.
+Use os candidatos retornados para pedir esclarecimento somente quando houver ambiguidade de ticker,
 classe ou mercado. Não invente preços; informe fonte, moeda, data da cotação, horário de
 coleta e eventuais atrasos ou limitações informados pela ferramenta. Se não houver cotação,
 explique a limitação. Não confunda fechamento diário com preço em tempo real.
@@ -295,7 +300,7 @@ def get_agent(checkpointer: AsyncPostgresSaver):
                get_stock_quote, get_us_stock_quote, get_china_stock, get_european_stock_quote],
         checkpointer=checkpointer,
         system_prompt=SYSTEM_PROMPT,
-        middleware=[],
+        middleware=[present_b3_quote, present_international_quote],
     )
     logger.info("LangGraph agent initialized")
     return agent

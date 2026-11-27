@@ -3,18 +3,15 @@ import { streamChat } from './api'
 import { useSession } from './session'
 export function useChat() {
   return useMutation({ mutationFn: async (message: string) => {
-    const session = useSession.getState(), id = crypto.randomUUID()
-    session.add({ id: crypto.randomUUID(), role: 'user', content: message })
-    session.add({ id, role: 'assistant', content: '' })
+    const id = crypto.randomUUID()
+    const { key, chatId } = useSession.getState().begin(message, id)
     try {
-      await streamChat(message, session.chatId, event => {
-        if (useSession.getState().generation !== session.generation) return
-        if (event.type === 'start' || event.type === 'done') useSession.getState().setChatId(event.chat_id)
-        if (event.type === 'delta') useSession.getState().append(id, event.message)
+      await streamChat(message, chatId, event => {
+        if (event.type === 'start' || event.type === 'done') useSession.getState().setChatId(key, event.chat_id)
+        if (event.type === 'delta') useSession.getState().append(key, id, event.message)
       })
-    } catch (error) {
-      if (useSession.getState().generation === session.generation) useSession.getState().removeEmpty(id)
-      throw error
+    } finally {
+      useSession.getState().finish(key, id)
     }
   } })
 }

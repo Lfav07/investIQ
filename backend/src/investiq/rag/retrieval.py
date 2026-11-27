@@ -6,10 +6,10 @@ import json
 import os
 
 import psycopg
-from dotenv import load_dotenv
 from langchain_ollama import OllamaEmbeddings
 from psycopg.rows import dict_row
 
+from investiq.config import load_config
 MAX_CHUNKS = 6
 EMBEDDING_DIMENSIONS = 768
 
@@ -28,7 +28,7 @@ class PgVectorRetriever:
     """Consulta somente os trechos indexados com o modelo de embedding ativo."""
 
     def __init__(self) -> None:
-        load_dotenv()
+        load_config()
         self.db_uri = os.getenv("DB_URI", "postgresql://postgres:postgres@localhost:5433/langgraph")
         self.embedding_model = os.getenv("EMBEDDING_MODEL", "nomic-embed-text")
         self.embedder = OllamaEmbeddings(
