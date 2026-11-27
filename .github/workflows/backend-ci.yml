@@ -1,0 +1,55 @@
+name: Backend CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DB_URI: postgresql://postgres:postgres@127.0.0.1:5433/langgraph
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_DB: langgraph
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d langgraph"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Run backend tests
+        run: uv run --locked python -m unittest discover -s tests
+      - name: Start API and check HTTP endpoint
+        shell: bash
+        run: |
+          uv run --locked uvicorn investiq.api.main:app --host 127.0.0.1 --port 8000 > api.log 2>&1 &
+          api_pid=$!
+          trap 'cat api.log; kill "$api_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:8000/ | grep -q 'Hello World'; then
+              exit 0
+            fi
+            if ! kill -0 "$api_pid" 2>/dev/null; then
+              exit 1
+            fi
+            sleep 1
+          done
+          exit 1
