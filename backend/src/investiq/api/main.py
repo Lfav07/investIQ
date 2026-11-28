@@ -2,6 +2,7 @@ import logging
 import json
 import re
 import asyncio
+import unicodedata
 from contextlib import asynccontextmanager
 from time import perf_counter
 
@@ -11,6 +12,7 @@ from langchain.messages import AIMessage, HumanMessage, SystemMessage, ToolMessa
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from investiq.agent.agent import DB_URI, get_agent, get_llm
+from investiq.agent.quote_evidence_guard import missing_quote_evidence_response
 from investiq.api.schemas import ChatRequest, ChatResponse
 
 logger = logging.getLogger("uvicorn.error").getChild(__name__)
@@ -131,6 +133,116 @@ def _check_corpus_references(answer: str, results: list[ToolMessage]) -> str:
     return answer
 
 
+def _fgc_scope_answer(question: str, passages: list[dict[str, str]], fallback: str) -> str | None:
+    """Return a corpus-only answer for broad FGC scope questions, or fallback if unsupported."""
+    asks_fgc = re.search(r"\bFGC\b|Fundo Garantidor", question, re.I)
+    challenges_scope = re.search(
+        r"\b(qualquer|todo(?:s|as)?|sem\s+(?:nenhum\s+)?limite|sem\s+condi(?:ção|ções)|"
+        r"independentemente\s+de)\b", question, re.I,
+    )
+    asks_limit = re.search(r"\b(limite|valor|montante|sem\s+limite)\b", question, re.I)
+    asks_conditions = re.search(r"\b(condi(?:ção|ções)|qualquer|todo(?:s|as)?)\b", question, re.I)
+    if not (asks_fgc and challenges_scope and (asks_limit or asks_conditions)):
+        return None
+
+    chosen: list[dict[str, str]] = []
+    if asks_limit:
+        limit_passages = [p for p in passages if
+            re.search(r"\b(?:limite|teto)\b", p["text"], re.I)
+            and re.search(r"\b(?:mil|milh(?:ão|ões))\b", p["text"], re.I)
+            and re.search(r"\bCPF\b|\bCNPJ\b", p["text"], re.I)]
+        if not limit_passages:
+            return fallback
+        chosen.extend(limit_passages)
+
+    if asks_conditions:
+        condition_passages = [p for p in passages if
+            re.search(r"elegíveis?", p["text"], re.I)
+            and re.search(r"associad[oa]s?", p["text"], re.I)
+            and re.search(r"regulamento|eventos? previstos", p["text"], re.I)]
+        # A universal claim also needs retrieved evidence that coverage is limited
+        # to eligible products, or names products that are explicitly excluded.
+        exclusions = [p for p in passages if
+            re.search(r"(?:n(?:ão|ao)\s+s(?:ão|ao)\s+cobert[oa]s?|nem\s+todo|nem\s+todas)", p["text"], re.I)]
+        if not condition_passages or not exclusions:
+            return fallback
+        chosen.extend(condition_passages)
+        chosen.extend(exclusions)
+
+    unique: list[dict[str, str]] = []
+    seen = set()
+    for passage in chosen:
+        key = (passage["text"], passage["citation"])
+        if key not in seen:
+            seen.add(key)
+            unique.append(passage)
+    excerpts = "\n\n".join(f'> {p["text"]}' for p in unique)
+    citations = dict.fromkeys(p["citation"] for p in unique)
+    sources = "\n".join(f"Fonte — {citation}" for citation in citations)
+    return f"{excerpts}\n\nFontes:\n{sources}"
+
+
+def _diversification_coverage_answer(
+    question: str, passages: list[dict[str, str]], fallback: str,
+) -> str | None:
+    """Answer compound diversification questions only when retrieved text covers both parts."""
+    def fold(text: str) -> str:
+        return "".join(char for char in unicodedata.normalize("NFD", text.lower())
+                       if unicodedata.category(char) != "Mn")
+
+    folded_question = fold(question)
+    asks_definition = bool(re.search(r"\bdiversificac\w*\b", folded_question)) and bool(
+        re.search(r"\bo que (?:e|significa)\b|\bsignific\w*\b|\bdefin\w*\b|"
+                  r"\bconceito\b|\bexplique\b|\bdescreva\b", folded_question)
+    )
+    asks_uneliminated_risks = bool(
+        re.search(r"\bnao elimin\w*\b", folded_question)
+        or re.search(r"\bquais? riscos?\b.{0,60}\bdiversificac\w*\b", folded_question)
+    )
+    if not (asks_definition and asks_uneliminated_risks):
+        return None
+
+    chosen = []
+    for passage in passages:
+        text = passage["text"]
+        folded = fold(text)
+        describes_spreading = bool(
+            re.search(r"\bdistribu\w* recursos\b", folded)
+            or re.search(r"\bdiversific\w* entre\b", folded)
+        )
+        describes_concentration_reduction = bool(
+            re.search(r"\breduz\w* a concentrac\w*\b", folded)
+            or re.search(r"\breduz\w* concentrac\w*\b", folded)
+        )
+        names_uneliminated_risk = bool(
+            re.search(r"\bsem elimin\w*\b", folded)
+            and re.search(r"\b(perdas?|riscos?)\b", folded)
+        )
+        if ((describes_spreading and describes_concentration_reduction)
+                or names_uneliminated_risk):
+            chosen.append(passage)
+
+    has_definition = any(
+        (re.search(r"\bdistribu\w* recursos\b", fold(p["text"]))
+         or re.search(r"\bdiversific\w* entre\b", fold(p["text"])))
+        and (re.search(r"\breduz\w* a concentrac\w*\b", fold(p["text"]))
+             or re.search(r"\breduz\w* concentrac\w*\b", fold(p["text"])))
+        for p in chosen
+    )
+    has_risk_limit = any(
+        re.search(r"\bsem elimin\w*\b", fold(p["text"]))
+        and re.search(r"\b(perdas?|riscos?)\b", fold(p["text"]))
+        for p in chosen
+    )
+    if not (has_definition and has_risk_limit):
+        return fallback
+
+    excerpts = "\n\n".join(f'> {p["text"]}' for p in chosen)
+    citations = dict.fromkeys(p["citation"] for p in chosen)
+    sources = "\n".join(f"Fonte — {citation}" for citation in citations)
+    return f"{excerpts}\n\nFontes:\n{sources}"
+
+
 async def _repair_corpus_references(answer: str, results: list[ToolMessage], question: str) -> str:
     if not results or any(result.name != "search_investment_documents" for result in results):
         return answer
@@ -151,20 +263,66 @@ async def _repair_corpus_references(answer: str, results: list[ToolMessage], que
             continue
     if not passages:
         return fallback
+    fgc_scope_answer = _fgc_scope_answer(question, passages, fallback)
+    if fgc_scope_answer is not None:
+        return fgc_scope_answer
+    diversification_answer = _diversification_coverage_answer(question, passages, fallback)
+    if diversification_answer is not None:
+        return diversification_answer
     try:
-        response = await asyncio.wait_for(get_llm().bind(format="json").ainvoke([
-            SystemMessage(content=("Selecione os trechos que respondem à pergunta. Selecione todos os aspectos pedidos, "
-                "inclusive definição e finalidade quando existirem. Não escolha passagens que acrescentem "
-                "assuntos não pedidos, como garantia ou liquidez, nem que contradigam outras mais específicas. "
+        messages = [
+            SystemMessage(content=("Selecione somente os trechos que sustentam semanticamente a resposta à pergunta. "
+                "Selecione todos os aspectos pedidos, inclusive definição e efeito quando existirem. "
+                "Não escolha passagens que acrescentem assuntos não pedidos, nem que contradigam outras mais específicas. "
                 "Não responda com suas palavras. Retorne apenas JSON com indices: uma lista de números inteiros. "
                 "Se os trechos não permitirem responder, retorne indices vazio.")),
             HumanMessage(content=json.dumps({"pergunta": question, "trechos": [{"indice": i, "texto": p["text"]} for i, p in enumerate(passages, 1)]}, ensure_ascii=False)),
-        ]), timeout=60)
-        data = json.loads(_message_text(response))
-        indices = data["indices"]
-        if not isinstance(indices, list) or not indices or len(indices) > 5 or any(type(i) is not int or not 1 <= i <= len(passages) for i in indices):
+        ]
+        llm = get_llm().bind(format="json")
+        indices = None
+        selection_failure = "invalid_response"
+        for attempt in range(2):
+            attempt_messages = messages
+            if attempt == 1:
+                attempt_messages = [
+                    SystemMessage(content=("A seleção anterior ficou vazia ou inválida. Reavalie a pergunta completa: "
+                        "identifique internamente cada aspecto factual solicitado e selecione os índices dos trechos "
+                        "que sustentam semanticamente esses aspectos. Se a pergunta tiver mais de uma parte, verifique "
+                        "que os trechos selecionados cobrem cada parte. Não inclua trechos apenas por compartilharem "
+                        "palavras; não complete lacunas com conhecimento próprio; não escolha trechos irrelevantes ou "
+                        "contraditórios. Se a evidência não sustentar todos os aspectos, retorne índices vazio. "
+                        "Retorne somente JSON no formato {\"indices\": [números inteiros]}, com no máximo cinco índices.")),
+                    *messages[1:],
+                ]
+            response = await asyncio.wait_for(llm.ainvoke(attempt_messages), timeout=60)
+            try:
+                data = json.loads(_message_text(response))
+            except (ValueError, TypeError):
+                data = None
+            candidate = data.get("indices") if isinstance(data, dict) else None
+            valid = (isinstance(candidate, list) and 0 < len(candidate) <= 5
+                     and all(type(index) is int and 1 <= index <= len(passages) for index in candidate))
+            if valid:
+                indices = candidate
+                break
+            if isinstance(candidate, list) and not candidate:
+                selection_failure = "empty_selection"
+            elif isinstance(candidate, list):
+                selection_failure = "invalid_indices"
+            elif data is None:
+                selection_failure = "invalid_json"
+            else:
+                selection_failure = "invalid_schema"
+            if attempt == 0:
+                logger.warning("Seletor de trechos falhou (%s); repetindo uma vez", selection_failure)
+        if indices is None:
+            logger.warning("Seletor de trechos falhou novamente (%s); usando fallback conservador", selection_failure)
             return fallback
-        return "\n\n".join(f'> {passages[i-1]["text"]}\n\nFonte — {passages[i-1]["citation"]}' for i in dict.fromkeys(indices))
+        selected = [passages[i - 1] for i in dict.fromkeys(indices)]
+        excerpts = "\n\n".join(f'> {passage["text"]}' for passage in selected)
+        citations = dict.fromkeys(passage["citation"] for passage in selected)
+        sources = "\n".join(f"Fonte — {citation}" for citation in citations)
+        return f"{excerpts}\n\nFontes:\n{sources}"
     except Exception:
         logger.warning("Falha ao reconstruir referências recuperadas", exc_info=True)
         return fallback
@@ -254,12 +412,19 @@ def _chat_events(body: ChatRequest, request: Request):
                 logger.warning("Agent returned no visible response chat_id=%s", chat_id)
                 yield _event(type="error", message="Não foi possível gerar uma resposta completa. Tente novamente.")
                 return
-            answer = await _repair_corpus_references(answer, tool_results, body.message)
-            answer = _correct_simulation_tax(answer, tool_results)
-            answer = _remove_unsolicited_fgc(answer, tool_results, body.message)
-            evidence = _tool_evidence(tool_results)
-            if evidence:
-                answer += "\n\n" + "\n\n".join(evidence)
+            quote_fallback = missing_quote_evidence_response(
+                body.message, (result.name for result in tool_results)
+            )
+            if quote_fallback is not None:
+                logger.warning("Stock quote request completed without quote-tool evidence chat_id=%s", chat_id)
+                answer = quote_fallback
+            else:
+                answer = await _repair_corpus_references(answer, tool_results, body.message)
+                answer = _correct_simulation_tax(answer, tool_results)
+                answer = _remove_unsolicited_fgc(answer, tool_results, body.message)
+                evidence = _tool_evidence(tool_results)
+                if evidence:
+                    answer += "\n\n" + "\n\n".join(evidence)
             yield _event(type="delta", message=answer)
             logger.info("Agent completed chat_id=%s tool_calls=%s", chat_id, tool_calls)
         except Exception:

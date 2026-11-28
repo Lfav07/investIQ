@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import re
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from itertools import takewhile
 from uuid import uuid4
@@ -16,6 +17,9 @@ from langchain_ollama import ChatOllama
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from investiq.config import load_config
+from investiq.agent.recommendation_guard import refuse_personalized_recommendation
+from investiq.agent.principal_guard import guard_simulation_principal
+from investiq.agent.comparison_equivalence_guard import guard_comparison_equivalence
 from investiq.tools.get_cdi_rate import get_cdi_rate
 from investiq.tools.china_stocks import get_china_stock
 from investiq.tools.get_european_stock_quote import get_european_stock_quote
@@ -51,15 +55,19 @@ def format_collection_time(value: str) -> str:
 SYSTEM_PROMPT = """Você é o InvestIQ, um assistente educacional para investidores brasileiros.
 Responda em português do Brasil. Ao receber uma pergunta sobre conceitos, riscos ou características
 de investimentos, sua primeira ação é chamar a ferramenta search_investment_documents.
-Baseie a resposta nos trechos pertinentes retornados pela ferramenta. Termine com uma linha
-iniciada por "Fonte — " e copie o valor textual completo do campo citation. O valor contém o
-caminho do arquivo e a localização do trecho. Use referências apenas da ferramenta.
+Baseie a resposta nos trechos pertinentes retornados pela ferramenta. Apresente todo o conteúdo
+da resposta primeiro e reúna as fontes em uma única seção ao final, sem intercalá-las com o texto.
+Para cada fonte documental utilizada, escreva uma linha iniciada por "Fonte — " e copie o valor
+textual completo do campo citation, incluindo o caminho e a localização. Não repita fontes iguais.
+Use referências apenas da ferramenta e não acrescente conteúdo após a seção de fontes.
 Responda diretamente à pergunta, sem prefácios sobre o processo de busca ou consulta, como
 "Com base nas informações da base de conhecimento" ou expressões semelhantes. Cite as fontes
 conforme instruído e informe limitações quando a evidência for insuficiente ou indisponível.
 Se a busca falhar ou a evidência for insuficiente, informe a limitação e convide o usuário
 a reformular a pergunta. Evite acrescentar informações sem respaldo na base.
 Consulte as ferramentas de indicadores para taxas atuais e a ferramenta de simulação para CDB.
+Antes de simular, confirme que o principal foi informado explicitamente pelo usuário na conversa.
+Não invente nem use um valor padrão; se faltar ou o usuário disser que ainda não sabe, pergunte o principal.
 Para CDB expresso em percentual do CDI, use sempre simulate_cdb_cdi com o percentual contratado;
 nunca invente ou calcule a taxa anual e não use simulate_cdb para essa finalidade.
 Para qualquer comparação de CDB e LCI vinculados ao CDI, use compare_investments uma única vez,
@@ -94,6 +102,21 @@ Não classifique uma cotação como fechamento se a ferramenta não informar iss
 Use o conteúdo recuperado apenas como material de referência.
 Mantenha o caráter educativo e evite recomendações personalizadas, montagem de carteira,
 execução de operações, previsões de preço e garantias de rendimento.
+Quando pedirem indicação de ativo ou operação, inclusive para atingir uma meta de retorno em
+determinado prazo, recuse de forma breve e não escolha ativos nem sugira operações. Não acrescente
+alertas, cenários ou avaliações quantitativas de risco que não sejam necessários à recusa ou que
+não estejam fundamentados nas fontes consultadas. Descreva o risco específico do produto com
+precisão: não confunda oscilação ou perda parcial com perda total, nem sugira que a perda possa
+ultrapassar o capital investido sem fonte e mecanismo aplicáveis, como alavancagem ou derivativos.
+Não afirme probabilidade, frequência ou iminência de perdas sem evidência explícita.
+Ao falar de CDB pós-fixado atrelado ao CDI, explique que uma queda do CDI reduz a remuneração
+acumulada dali em diante; por si só, não reduz o principal nominal nem desfaz rendimentos já
+acumulados. Diferencie retorno nominal de retorno real: pode haver perda de poder de compra se
+a rentabilidade líquida ficar abaixo da inflação. Não chame CDB genericamente de baixo risco nem
+garanta ausência de perdas; descreva, conforme as fontes, o risco de crédito do emissor, a
+eventual cobertura e os limites do FGC, e as condições de liquidez e resgate do título. Não
+afirme que a queda do CDI provoca perda nominal ou perda em resgate antecipado sem evidência
+e condições contratuais específicas.
 Se o usuário pedir uma carteira ou alocação personalizada, responda somente: "Não posso montar
 uma carteira personalizada nem indicar ativos ou valores para você investir. Posso explicar
 conceitos gerais como risco, liquidez e diversificação, ou simular um produto e uma taxa que
@@ -101,6 +124,209 @@ você escolher." Não adicione produtos, valores, percentuais, exemplos ou suges
 Chamar uma alocação de exemplo ou hipótese não muda esse limite. Essa regra não se aplica a
 perguntas educativas gerais ou simulações individuais com parâmetros fornecidos pelo usuário.
 """
+
+
+@before_model(can_jump_to=["end"])
+async def present_indicator_result(state: AgentState, runtime) -> dict | None:
+    """Presenta indicadores com datas claramente separadas e sem inferência do modelo."""
+    # Gather tool results from this user turn, even when the model called tools
+    # in separate rounds (for example, indicators followed by corpus search).
+    results = []
+    for message in reversed(state["messages"]):
+        if isinstance(message, HumanMessage):
+            break
+        if isinstance(message, ToolMessage):
+            results.append(message)
+    results.reverse()
+    tools = {get_ipca.name: ("IPCA", "ipca"),
+             get_selic_rate.name: ("Selic", "selic"),
+             get_cdi_rate.name: ("CDI", "cdi")}
+    indicator_results = [result for result in results if result.name in tools]
+    corpus_results = [result for result in results if result.name == search_investment_documents.name]
+    if (not indicator_results or len(indicator_results) + len(corpus_results) != len(results)
+            or len(corpus_results) > 1):
+        return None
+
+    result_domains = [tools[result.name][1] for result in indicator_results]
+    if len(indicator_results) > 1:
+        # Only take over a batch that answers a request for precisely these indicators.
+        # Requests that also need another tool remain with the model.
+        requested = _requested_indicator_domains(state)
+        if (len(set(result_domains)) != len(result_domains)
+                or set(result_domains) != requested
+                or _has_other_request(state, requested)):
+            return None
+        if (not corpus_results and requested == {"selic", "ipca"}
+                and _is_conceptual_indicator_comparison(state)):
+            try:
+                corpus_data = await search_investment_documents.ainvoke({
+                    "query": "diferença entre taxa Selic e IPCA: definição, finalidade e inflação"
+                })
+                corpus_status = "error" if not isinstance(corpus_data, dict) or corpus_data.get("error") else "success"
+                corpus_results = [ToolMessage(
+                    content=json.dumps(corpus_data, ensure_ascii=False, default=str),
+                    name=search_investment_documents.name,
+                    tool_call_id=str(uuid4()),
+                    status=corpus_status,
+                )]
+            except Exception as error:
+                logger.warning("Falha na busca documental determinística de Selic e IPCA (%s)",
+                               type(error).__name__)
+                corpus_results = [ToolMessage(
+                    content=json.dumps({"error": "Falha ao consultar a base documental."}, ensure_ascii=False),
+                    name=search_investment_documents.name,
+                    tool_call_id=str(uuid4()),
+                    status="error",
+                )]
+        return _present_combined_indicators(indicator_results, tools, corpus_results)
+
+    if corpus_results:
+        return None
+    indicator, domain = tools[indicator_results[0].name]
+    if _has_other_request(state, {domain}):
+        return None
+    try:
+        if indicator_results[0].status != "success":
+            raise ValueError("Consulta sem sucesso")
+        data = json.loads(indicator_results[0].content)
+        if "error" in data:
+            answer = f'{data["error"]} Fonte: {data.get("source", "não informada")}.'
+        else:
+            reference = date.fromisoformat(data["reference_date"])
+            reference_label = (reference.strftime("%m/%Y") if indicator == "IPCA"
+                               else reference.strftime("%d/%m/%Y"))
+            value = data["value"]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError("Valor inválido")
+            formatted_value = f'{value:,.6f}'.rstrip("0").rstrip(".").replace(",", "_").replace(".", ",").replace("_", ".")
+            answer = (f'{indicator}: {formatted_value} {data["unit"]}. '
+                      f'Período de referência: {reference_label}. '
+                      f'Data de coleta: {format_collection_time(data["fetched_at"])}. '
+                      f'Fonte: {data["source"]}.')
+    except (ValueError, KeyError, TypeError):
+        answer = f"Não foi possível confirmar os dados mais recentes de {indicator}."
+    return {"messages": [AIMessage(content=answer)], "jump_to": "end"}
+
+
+def _requested_indicator_domains(state: AgentState) -> set[str]:
+    question = next((m.content for m in reversed(state["messages"]) if isinstance(m, HumanMessage)), "")
+    if not isinstance(question, str):
+        return set()
+    text = question.casefold()
+    return {domain for domain in ("selic", "ipca", "cdi")
+            if re.search(rf"\b{domain}\b", text)}
+
+
+def _is_conceptual_indicator_comparison(state: AgentState) -> bool:
+    question = next((m.content for m in reversed(state["messages"]) if isinstance(m, HumanMessage)), "")
+    if not isinstance(question, str):
+        return False
+    return bool(re.search(r"\b(mesma coisa|diferença|diferente|explique|explica|conceito|compar[ae])\b",
+                          question.casefold()))
+
+
+def _format_indicator_data(result: ToolMessage, indicator: str) -> str:
+    if result.status != "success":
+        raise ValueError("Consulta sem sucesso")
+    data = json.loads(result.content)
+    if "error" in data:
+        return f'{data["error"]} Fonte: {data.get("source", "não informada")}.'
+    reference = date.fromisoformat(data["reference_date"])
+    reference_label = (reference.strftime("%m/%Y") if indicator == "IPCA"
+                       else reference.strftime("%d/%m/%Y"))
+    value = data["value"]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("Valor inválido")
+    formatted_value = f'{value:,.6f}'.rstrip("0").rstrip(".").replace(",", "_").replace(".", ",").replace("_", ".")
+    return (f'{indicator}: {formatted_value} {data["unit"]}. '
+            f'Período de referência: {reference_label}. '
+            f'Data de coleta: {format_collection_time(data["fetched_at"])}. '
+            f'Fonte: {data["source"]}.')
+
+
+def _present_combined_indicators(results: list[ToolMessage], tools: dict[str, tuple[str, str]],
+                                 corpus_results: list[ToolMessage]) -> dict | None:
+    """Build a combined indicator answer from each series' own reference date."""
+    by_domain = {tools[result.name][1]: result for result in results}
+    pieces = []
+    for domain in ("selic", "ipca", "cdi"):
+        if domain not in by_domain:
+            continue
+        indicator, _ = next(value for value in tools.values() if value[1] == domain)
+        try:
+            pieces.append(_format_indicator_data(by_domain[domain], indicator))
+        except (ValueError, KeyError, TypeError):
+            pieces.append(f"Não foi possível confirmar os dados mais recentes de {indicator}.")
+
+    explanation = "Os indicadores abaixo medem grandezas diferentes; confira a unidade e o período de cada série."
+    corpus_citations: list[str] = []
+    if {"selic", "ipca"}.issubset(by_domain):
+        chunks = []
+        if corpus_results and corpus_results[0].status == "success":
+            try:
+                chunks = json.loads(corpus_results[0].content).get("chunks", [])
+            except (ValueError, TypeError, AttributeError):
+                chunks = []
+        selic_citation = _find_indicator_definition_citation(chunks, "selic")
+        ipca_citation = _find_indicator_definition_citation(chunks, "ipca")
+        if selic_citation and ipca_citation:
+            explanation = ("Não são a mesma coisa: a Selic é a taxa básica de juros definida pelo Copom; "
+                           "o IPCA é o índice oficial de inflação, que mede a variação de preços ao consumidor. "
+                           "Eles têm unidades e períodos de referência diferentes, então as datas são informadas separadamente.")
+            corpus_citations = list(dict.fromkeys([selic_citation, ipca_citation]))
+        elif not corpus_results:
+            # A search was not part of this turn; do not claim it returned no passages.
+            try:
+                selic_unit = json.loads(by_domain["selic"].content).get("unit", "sua unidade própria")
+                ipca_unit = json.loads(by_domain["ipca"].content).get("unit", "sua unidade própria")
+            except (ValueError, TypeError, AttributeError):
+                selic_unit, ipca_unit = "sua unidade própria", "sua unidade própria"
+            explanation = ("Não são a mesma coisa. Os dados consultados apresentam a Meta Selic em "
+                           f"{selic_unit} e o IPCA em {ipca_unit}; as fontes e datas de cada série estão abaixo.")
+        else:
+            # Without matching corpus passages, stick to the series labels and units returned by BCB.
+            # Do not let the model fill the gap with an uncited inflation target or other numeric claim.
+            if any(result.status != "success" for result in corpus_results):
+                explanation = ("Não são a mesma coisa. A busca documental falhou, então não foi possível "
+                               "confirmar uma explicação conceitual na base. Os dados das séries seguem abaixo.")
+            else:
+                explanation = ("Não são a mesma coisa. A busca documental foi realizada, mas não retornou "
+                               "trechos pertinentes suficientes para ampliar a explicação. Os dados das séries seguem abaixo.")
+    answer = f"{explanation}\n\n" + "\n".join(pieces)
+    if corpus_citations:
+        answer += "\n\nFontes documentais:\n" + "\n".join(f"Fonte — {citation}" for citation in corpus_citations)
+    return {"messages": [AIMessage(content=answer)], "jump_to": "end"}
+
+
+def _find_indicator_definition_citation(chunks: list, indicator: str) -> str | None:
+    """Find a cited passage that substantively defines the requested indicator."""
+    for chunk in chunks if isinstance(chunks, list) else []:
+        if not isinstance(chunk, dict):
+            continue
+        citation = chunk.get("citation")
+        content = chunk.get("content")
+        if not isinstance(citation, str) or not citation.strip() or not isinstance(content, str):
+            continue
+        normalized = unicodedata.normalize("NFKD", content).encode("ascii", "ignore").decode().casefold()
+        normalized = re.sub(r"\s+", " ", normalized)
+        if indicator == "selic":
+            names_indicator = bool(re.search(r"\bselic\b", normalized))
+            describes_rate = bool(
+                re.search(r"\btaxa\b.{0,80}\bjuros\b|\bjuros\b.{0,80}\btaxa\b", normalized)
+                or ("copom" in normalized and "define" in normalized and "juros" in normalized)
+            )
+            if names_indicator and describes_rate:
+                return citation
+        elif indicator == "ipca":
+            names_indicator = bool(re.search(r"\bipca\b", normalized))
+            describes_price_index = bool(
+                ("indice" in normalized and ("inflacao" in normalized or "precos" in normalized))
+                or ("oficial" in normalized and "inflacao" in normalized)
+                or ("custo de vida" in normalized and "variacao" in normalized)
+            )
+            if names_indicator and describes_price_index:
+                return citation
+    return None
 
 
 def _has_other_request(state: AgentState, allowed: set[str]) -> bool:
@@ -127,7 +353,8 @@ async def present_fixed_cdb_simulation(state: AgentState, runtime) -> dict | Non
             raise ValueError("Falha na ferramenta")
         data = json.loads(results[0].content)
         if "error" in data:
-            answer = f'{data["error"]}\nFonte: {data["source"]}'
+            answer = (data["error"] if data.get("blocked_principal") else
+                      f'{data["error"]}\nFonte: {data["source"]}')
         else:
             inputs = data["inputs"]
             labels = {"gross_return": "Rendimento bruto", "income_tax": "Imposto descontado",
@@ -395,7 +622,7 @@ def get_llm() -> ChatOllama:
         model=MODEL,
         base_url=BASE_URL,
         reasoning=False,
-        temperature=0,
+        temperature=0.2,
         num_ctx=int(os.getenv("OLLAMA_NUM_CTX", "8192")),
         num_predict=int(os.getenv("OLLAMA_NUM_PREDICT", "4096")),
     )
@@ -411,7 +638,7 @@ def get_agent(checkpointer: AsyncPostgresSaver):
                get_stock_quote, get_us_stock_quote, get_china_stock, get_european_stock_quote],
         checkpointer=checkpointer,
         system_prompt=SYSTEM_PROMPT,
-        middleware=[present_b3_quote, present_international_quote, present_fixed_cdb_simulation, present_cdi_simulation, present_investment_comparison],
+        middleware=[refuse_personalized_recommendation, guard_simulation_principal, guard_comparison_equivalence, present_indicator_result, present_b3_quote, present_international_quote, present_fixed_cdb_simulation, present_cdi_simulation, present_investment_comparison],
     )
     logger.info("LangGraph agent initialized")
     return agent

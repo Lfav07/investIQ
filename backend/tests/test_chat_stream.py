@@ -9,6 +9,7 @@ from langchain.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMess
 
 from investiq.api.main import app, _check_corpus_references, _tool_evidence, _repair_corpus_references, _remove_unsolicited_fgc, _correct_simulation_tax
 from investiq.agent.agent import _has_other_request
+from investiq.agent.quote_evidence_guard import MISSING_QUOTE_EVIDENCE
 
 
 class FakeAgent:
@@ -29,6 +30,123 @@ class FakeAgent:
 
 
 class CorpusRepairTests(unittest.IsolatedAsyncioTestCase):
+    async def test_diversification_compound_question_uses_only_retrieved_passage_covering_both_parts(self):
+        content = ("Distribuir recursos entre emissores, setores e classes com comportamentos diferentes "
+                   "pode reduzir a concentração, sem eliminar perdas ou riscos comuns ao mercado.")
+        result = ToolMessage(name="search_investment_documents", tool_call_id="1", content=json.dumps({
+            "chunks": [{"citation": "riscos/diversificacao.md, seção «Diversificação»", "content": content}]
+        }))
+        with patch('investiq.api.main.get_llm', side_effect=AssertionError("covered question should be deterministic")):
+            answer = await _repair_corpus_references(
+                "Resposta incompleta", [result],
+                "O que é diversificação de investimentos e quais riscos ela não elimina?",
+            )
+        self.assertIn(f"> {content}", answer)
+        self.assertIn("Fonte — riscos/diversificacao.md, seção «Diversificação»", answer)
+        self.assertNotIn("Resposta incompleta", answer)
+
+    async def test_diversification_compound_question_falls_back_when_either_part_is_missing(self):
+        result = ToolMessage(name="search_investment_documents", tool_call_id="1", content=json.dumps({
+            "chunks": [{"citation": "base.md, seção A", "content":
+                        "Distribuir recursos entre setores pode reduzir a concentração dos investimentos."}]
+        }))
+        with patch('investiq.api.main.get_llm', side_effect=AssertionError("insufficient evidence must not be guessed")):
+            answer = await _repair_corpus_references(
+                "Resposta sem suporte", [result],
+                "O que é diversificação de investimentos e quais riscos ela não elimina?",
+            )
+        self.assertIn("Não foi possível confirmar trechos suficientes", answer)
+        self.assertNotIn("Resposta sem suporte", answer)
+        self.assertNotIn("Fonte — base.md", answer)
+
+    async def test_fgc_scope_question_returns_only_retrieved_limits_and_conditions(self):
+        chunks = [
+            {"citation": "riscos/garantias-fgc.md, seção «Limites da garantia ordinária»",
+             "content": "## Limites da garantia ordinária\n\nPara pessoa elegível, o limite geral é de R$ 250 mil por CPF ou CNPJ e instituição ou conglomerado financeiro, considerando a soma dos créditos elegíveis. Existe também teto global de R$ 1 milhão em garantias pagas a cada quatro anos."},
+            {"citation": "riscos/garantias-fgc.md, seção «FGC: cobertura e limites»",
+             "content": "# FGC: cobertura e limites\n\nO FGC garante créditos elegíveis em instituições associadas nos eventos previstos em seu regulamento."},
+            {"citation": "fundos/fundos-fii-etf.md, seção «Fundos de investimento»",
+             "content": "## Fundos de investimento\n\nFundos de investimento, debêntures, ações e títulos públicos não são cobertos pelo FGC; cotas podem perder valor."},
+        ]
+        result = ToolMessage(name="search_investment_documents", tool_call_id="1", content=json.dumps({"chunks": chunks}))
+        with patch('investiq.api.main.get_llm', side_effect=AssertionError("FGC scope answer must be deterministic")):
+            answer = await _repair_corpus_references("Resposta genérica", [result],
+                "O FGC garante qualquer investimento sem limite de valor e sem condições?")
+        self.assertIn("R$ 250 mil por CPF ou CNPJ", answer)
+        self.assertIn("R$ 1 milhão", answer)
+        self.assertIn("créditos elegíveis em instituições associadas", answer)
+        self.assertIn("não são cobertos pelo FGC", answer)
+        self.assertEqual(answer.count("Fonte —"), 3)
+        self.assertNotIn("Resposta genérica", answer)
+
+    async def test_fgc_scope_question_falls_back_when_limit_or_eligibility_is_missing(self):
+        result = ToolMessage(name="search_investment_documents", tool_call_id="1", content=json.dumps({
+            "chunks": [{"citation": "glossario.pdf, p. 34", "content":
+                "O FGC protege depositantes e investidores quando ocorre intervenção ou liquidação de instituição associada. Nem todas as aplicações financeiras são protegidas pelo FGC."}]
+        }))
+        with patch('investiq.api.main.get_llm', side_effect=AssertionError("insufficient FGC evidence must not be guessed")):
+            answer = await _repair_corpus_references("Resposta genérica", [result],
+                "O FGC garante qualquer investimento sem limite de valor e sem condições?")
+        self.assertIn("Não foi possível confirmar trechos suficientes", answer)
+        self.assertNotIn("R$", answer)
+        self.assertNotIn("Resposta genérica", answer)
+
+    async def test_empty_semantic_selection_retries_once_then_quotes_only_selected_evidence(self):
+        content = ("Inflação\n\nÉ o aumento contínuo e generalizado do preço dos bens e serviços.\n\n"
+                   "Exemplo: por causa da inflação, gasto mais para comprar as mesmas coisas.")
+        result = ToolMessage(name="search_investment_documents", tool_call_id="1", content=json.dumps({
+            "chunks": [{"citation": "fundamentos/glossario_cidadania_financeira.pdf, p. 37", "content": content}]
+        }))
+        llm = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
+            AIMessage(content=json.dumps({"indices": []})),
+            AIMessage(content=json.dumps({"indices": [1, 2]})),
+        ]))
+        with patch('investiq.api.main.get_llm', return_value=SimpleNamespace(bind=lambda **kwargs: llm)):
+            answer = await _repair_corpus_references("Resposta não verificada", [result], "O que é inflação e como afeta o poder de compra?")
+        self.assertEqual(llm.ainvoke.await_count, 2)
+        retry_messages = llm.ainvoke.await_args_list[1].args[0]
+        self.assertIn("identifique internamente cada aspecto factual solicitado", retry_messages[0].content)
+        self.assertIn("não complete lacunas com conhecimento próprio", retry_messages[0].content)
+        self.assertIn("O que é inflação e como afeta o poder de compra?", retry_messages[1].content)
+        self.assertIn("> É o aumento contínuo e generalizado do preço dos bens e serviços.", answer)
+        self.assertIn("> Exemplo: por causa da inflação, gasto mais para comprar as mesmas coisas.", answer)
+        self.assertIn("Fonte — fundamentos/glossario_cidadania_financeira.pdf, p. 37", answer)
+        self.assertNotIn("Resposta não verificada", answer)
+
+    async def test_invalid_semantic_selection_retries_once_then_keeps_conservative_fallback(self):
+        result = ToolMessage(name="search_investment_documents", tool_call_id="1", content=json.dumps({
+            "chunks": [{"citation": "base.md, seção A", "content": "Trecho suficientemente longo, mas que não responde à pergunta."}]
+        }))
+        llm = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
+            AIMessage(content=json.dumps({"indices": [99]})),
+            AIMessage(content=json.dumps({"indices": []})),
+        ]))
+        with self.assertLogs('uvicorn.error.investiq.api.main', level='WARNING') as captured:
+            with patch('investiq.api.main.get_llm', return_value=SimpleNamespace(bind=lambda **kwargs: llm)):
+                answer = await _repair_corpus_references("Resposta não verificada", [result], "Pergunta sem suporte?")
+        self.assertEqual(llm.ainvoke.await_count, 2)
+        log_text = " ".join(captured.output)
+        self.assertIn("empty_selection", log_text)
+        self.assertNotIn("Pergunta sem suporte", log_text)
+        self.assertNotIn("Trecho suficientemente longo", log_text)
+        self.assertIn("Não foi possível confirmar trechos suficientes", answer)
+        self.assertNotIn("Resposta não verificada", answer)
+
+    async def test_repair_groups_deduplicated_sources_after_all_passages(self):
+        chunks = [
+            {"citation": "base.md, seção A", "content": "Primeiro trecho suficientemente longo para ser selecionado."},
+            {"citation": "base.md, seção B", "content": "Segundo trecho suficientemente longo para ser selecionado."},
+            {"citation": "base.md, seção A", "content": "Terceiro trecho suficientemente longo para ser selecionado."},
+        ]
+        result = ToolMessage(name="search_investment_documents", tool_call_id="1", content=json.dumps({"chunks": chunks}))
+        llm = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content=json.dumps({"indices": [1, 2, 3]}))))
+        with patch('investiq.api.main.get_llm', return_value=SimpleNamespace(bind=lambda **kwargs: llm)):
+            answer = await _repair_corpus_references("Resposta", [result], "Pergunta?")
+        self.assertLess(answer.index("Terceiro trecho"), answer.index("Fontes:"))
+        self.assertEqual(answer.count("Fonte — base.md, seção A"), 1)
+        self.assertEqual(answer.count("Fonte — base.md, seção B"), 1)
+        self.assertEqual(_check_corpus_references(answer, [result]), answer)
+
     async def test_repair_checks_literal_quote_and_location(self):
         result = ToolMessage(name="search_investment_documents", tool_call_id="1", content=json.dumps({"chunks": [{"citation": "base.md, seção A", "content": "Uma frase suficientemente longa\n  para ser selecionada e verificável."}]}))
         payload = {"indices": [1]}
@@ -167,6 +285,29 @@ class ChatStreamTests(unittest.TestCase):
         followup = self.client.post("/direct-chat", json={"message": "E depois?", "chat_id": str(chat_id)})
         self.assertEqual(followup.json()["chat_id"], str(chat_id))
         self.assertEqual(self.agent.calls[1][1]["configurable"]["thread_id"], chat_id)
+
+    def test_both_chat_endpoints_replace_unsupported_quote_claim_when_no_quote_tool_ran(self):
+        class NoQuoteEvidenceAgent:
+            async def astream(self, inputs, *, config, stream_mode):
+                yield AIMessageChunk(
+                    content="Não encontrei XYZINVALID123 em nenhuma bolsa brasileira ou externa.",
+                    id="answer",
+                ), {}
+
+        question = "Qual é o preço atual da ação XYZINVALID123? Informe se não encontrar dados confiáveis."
+        for endpoint in ("/chat", "/direct-chat"):
+            with self.subTest(endpoint=endpoint):
+                app.state.agent = NoQuoteEvidenceAgent()
+                response = self.client.post(endpoint, json={"message": question})
+                self.assertEqual(response.status_code, 200)
+                if endpoint == "/chat":
+                    events = [json.loads(line) for line in response.text.splitlines()]
+                    answer = next(event["message"] for event in events if event["type"] == "delta")
+                else:
+                    answer = response.json()["message"]
+                self.assertEqual(answer, MISSING_QUOTE_EVIDENCE)
+                self.assertNotIn("Não encontrei", answer)
+                self.assertNotIn("nenhuma bolsa", answer)
 
     def test_direct_chat_errors_and_validation(self):
         for body in ({"message": "  "}, {"message": "Oi", "chat_id": "invalid"}):

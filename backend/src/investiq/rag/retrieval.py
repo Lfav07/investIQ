@@ -12,13 +12,20 @@ from psycopg.rows import dict_row
 from investiq.config import load_config
 MAX_CHUNKS = 6
 EMBEDDING_DIMENSIONS = 768
+# Temporary quarantine: chunk #0 of this CVM-derived file says R$ 1 today
+# is worth less than R$ 1 in the future, then gives the opposite inflation
+# relationship. Keep it out of retrieval until the source summary is reviewed.
+SEARCH_EXCLUDED_SOURCES = (
+    "tesouro/titulos-bancarios.md",
+    "fundamentos/cvm-por-que-investir-inflacao.md",
+)
 
 SEARCH_SQL = """
     SELECT content, metadata,
            embedding OPERATOR(public.<=>) %s::public.vector AS cosine_distance
     FROM rag.chunks
     WHERE metadata->>'embedding_model' = %s
-      AND metadata->>'source' <> 'tesouro/titulos-bancarios.md'
+      AND metadata->>'source' <> ALL(%s)
     ORDER BY cosine_distance, document_id, position
     LIMIT %s
 """
@@ -52,7 +59,9 @@ class PgVectorRetriever:
         async with await psycopg.AsyncConnection.connect(
             self.db_uri, connect_timeout=5, options="-c statement_timeout=5000", row_factory=dict_row
         ) as connection:
-            cursor = await connection.execute(SEARCH_SQL, (vector, self.embedding_model, MAX_CHUNKS))
+            cursor = await connection.execute(
+                SEARCH_SQL, (vector, self.embedding_model, list(SEARCH_EXCLUDED_SOURCES), MAX_CHUNKS)
+            )
             return await cursor.fetchall()
 
 

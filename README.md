@@ -1,5 +1,17 @@
 # InvestIQ
 
+[![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![React](https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)](https://react.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Vite](https://img.shields.io/badge/Vite-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vite.dev/)
+[![LangChain](https://img.shields.io/badge/LangChain-1C3C3C?style=for-the-badge&logo=langchain&logoColor=white)](https://www.langchain.com/)
+[![LangGraph](https://img.shields.io/badge/LangGraph-1C3C3C?style=for-the-badge&logo=langgraph&logoColor=white)](https://www.langchain.com/langgraph)
+[![Ollama](https://img.shields.io/badge/Ollama-202020?style=for-the-badge&logo=ollama&logoColor=white)](https://ollama.com/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![pgvector](https://img.shields.io/badge/pgvector-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://github.com/pgvector/pgvector)
+[![Docker](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
+
 ![Home](images/image2.png)
 
 **Entenda investimentos com um assistente educacional em português do Brasil.**
@@ -191,7 +203,9 @@ Rode a ingestão novamente ao atualizar os documentos ou o modelo de embeddings.
 O script reaproveita documentos inalterados e substitui os trechos dos que
 mudaram. Se um arquivo indexado for removido do corpus, seus trechos precisam
 ser removidos do banco separadamente. Veja os critérios de seleção na
-[avaliação do corpus](data/documents/AVALIACAO-BASE.md).
+[avaliação do corpus](data/documents/AVALIACAO-BASE.md). PDFs são selecionados
+por página no manifesto de revisão; os demais permanecem fora da ingestão.
+Consulte o [índice das fontes](docs/README.md) para conhecer suas limitações.
 
 ## Avaliação do agente
 

@@ -12,3 +12,4 @@ wheels/
 skills-lock.json
 .env
 .vscode
+tmp
