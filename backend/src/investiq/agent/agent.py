@@ -31,6 +31,7 @@ from investiq.tools.search_investment_documents import search_investment_documen
 from investiq.tools.simulate_cdb import simulate_cdb, simulate_cdb_cdi
 from investiq.tools.compare_cdb_lci import compare_cdb_lci
 from investiq.tools.compare_investments import compare_investments
+from investiq.tools.simulate_cdb_contributions import simulate_cdb_contributions
 
 logger = logging.getLogger("uvicorn.error").getChild(__name__)
 
@@ -66,6 +67,7 @@ conforme instruído e informe limitações quando a evidência for insuficiente 
 Se a busca falhar ou a evidência for insuficiente, informe a limitação e convide o usuário
 a reformular a pergunta. Evite acrescentar informações sem respaldo na base.
 Consulte as ferramentas de indicadores para taxas atuais e a ferramenta de simulação para CDB.
+Para simular CDB vinculado ao CDI com aportes mensais, use simulate_cdb_contributions com valor inicial, aporte mensal, percentual do CDI e prazo informados pelo usuário. Não ignore os aportes nem suponha valores ausentes.
 Antes de simular, confirme que o principal foi informado explicitamente pelo usuário na conversa.
 Não invente nem use um valor padrão; se faltar ou o usuário disser que ainda não sabe, pergunte o principal.
 Para CDB expresso em percentual do CDI, use sempre simulate_cdb_cdi com o percentual contratado;
@@ -446,6 +448,39 @@ async def present_cdi_simulation(state: AgentState, runtime) -> dict | None:
 
 
 @before_model(can_jump_to=["end"])
+async def present_cdb_contributions(state: AgentState, runtime) -> dict | None:
+    results = list(takewhile(lambda message: isinstance(message, ToolMessage), reversed(state["messages"])))
+    matches = [result for result in results if result.name == simulate_cdb_contributions.name]
+    if len(results) != 1 or len(matches) != 1:
+        return None
+    try:
+        if matches[0].status != "success":
+            raise ValueError("Resultado indisponível")
+        data = json.loads(matches[0].content)
+        if "error" in data:
+            answer = data["error"]
+        else:
+            def number(value, digits=2):
+                return f'{value:,.{digits}f}'.replace(',', '_').replace('.', ',').replace('_', '.')
+            cdi = data["cdi"]
+            lines = [f'Simulação hipotética de CDB a {number(data["cdi_percent"])}% do CDI por {data["months"]} meses.',
+                     f'Valor inicial: R$ {number(data["principal"])}; {data["contribution_count"]} aportes mensais de R$ {number(data["monthly_contribution"])}.',
+                     f'Total aplicado: R$ {number(data["total_contributed"])}.',
+                     f'Rendimento bruto: R$ {number(data["gross_return"])}; saldo bruto: R$ {number(data["gross_total"])}.',
+                     f'IOF estimado: R$ {number(data["iof"])}; IR estimado: R$ {number(data["income_tax"])}.',
+                     f'Rendimento líquido estimado: R$ {number(data["net_return"])}; saldo líquido estimado: R$ {number(data["net_total"])}.',
+                     f'Início: {date.fromisoformat(data["start_date"]).strftime("%d/%m/%Y")}; resgate: {date.fromisoformat(data["end_date"]).strftime("%d/%m/%Y")}.',
+                     f'CDI diário: {number(cdi["value"], 6)}% em {date.fromisoformat(cdi["reference_date"]).strftime("%d/%m/%Y")}; coleta: {format_collection_time(cdi["fetched_at"])}.',
+                     f'Taxa anual equivalente estimada: {number(data["annual_rate_percent"], 4)}%.',
+                     *data["assumptions"], f'Fonte do CDI: {cdi["source"]}',
+                     f'Fonte do IR: {data["tax_source"]}', f'Fonte do IOF: {data["iof_source"]}']
+            answer = '\n'.join(lines)
+    except (ValueError, KeyError, TypeError):
+        answer = "Não foi possível confirmar a simulação com aportes mensais."
+    return {"messages": [AIMessage(content=answer)], "jump_to": "end"}
+
+
+@before_model(can_jump_to=["end"])
 async def present_cdb_lci_comparison(state: AgentState, runtime) -> dict | None:
     results = list(takewhile(lambda message: isinstance(message, ToolMessage), reversed(state["messages"])))
     matches = [result for result in results if result.name == compare_cdb_lci.name]
@@ -634,11 +669,11 @@ def get_agent(checkpointer: AsyncPostgresSaver):
     logger.info("Initializing LangGraph agent checkpointer=%s", type(checkpointer).__name__)
     agent = create_agent(
         model=get_llm(),
-        tools=[get_selic_rate, get_cdi_rate, get_ipca, simulate_cdb, simulate_cdb_cdi, compare_investments, search_investment_documents,
+        tools=[get_selic_rate, get_cdi_rate, get_ipca, simulate_cdb, simulate_cdb_cdi, simulate_cdb_contributions, compare_investments, search_investment_documents,
                get_stock_quote, get_us_stock_quote, get_china_stock, get_european_stock_quote],
         checkpointer=checkpointer,
         system_prompt=SYSTEM_PROMPT,
-        middleware=[refuse_personalized_recommendation, guard_simulation_principal, guard_comparison_equivalence, present_indicator_result, present_b3_quote, present_international_quote, present_fixed_cdb_simulation, present_cdi_simulation, present_investment_comparison],
+        middleware=[refuse_personalized_recommendation, guard_simulation_principal, guard_comparison_equivalence, present_indicator_result, present_b3_quote, present_international_quote, present_fixed_cdb_simulation, present_cdi_simulation, present_cdb_contributions, present_investment_comparison],
     )
     logger.info("LangGraph agent initialized")
     return agent

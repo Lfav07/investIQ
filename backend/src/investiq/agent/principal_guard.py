@@ -10,12 +10,14 @@ from langchain.agents.middleware import wrap_tool_call
 from langchain.messages import HumanMessage, ToolMessage
 
 from investiq.tools.simulate_cdb import simulate_cdb, simulate_cdb_cdi
+from investiq.tools.simulate_cdb_contributions import simulate_cdb_contributions
 
 
 _NUMBER = r"(?:\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?)"
 _SCALE = r"(?:mil|milh(?:ão|ões)|k)?"
 _AMOUNT = rf"(?P<amount>{_NUMBER})\s*(?P<scale>{_SCALE})"
 _CURRENCY_AMOUNT = re.compile(rf"R\$\s*{_AMOUNT}(?![\w%])", re.IGNORECASE)
+_REAIS_AMOUNT = re.compile(rf"\b{_AMOUNT}\s+reais\b", re.IGNORECASE)
 _LABELED_AMOUNT = re.compile(
     rf"\b(?:principal|valor|aporte|aplicação|aplicacao|investimento)"
     rf"\s+(?:(?:no\s+)?valor\s+de\s+|de\s+|em\s+)?"
@@ -47,7 +49,7 @@ _UNKNOWN_PRINCIPAL = re.compile(
     r"\b.{0,80}\b(?:quanto|valor|principal|aplicar|investir|aporte)\b",
     re.IGNORECASE | re.DOTALL,
 )
-_SIMULATION_TOOLS = {simulate_cdb.name, simulate_cdb_cdi.name}
+_SIMULATION_TOOLS = {simulate_cdb.name, simulate_cdb_cdi.name, simulate_cdb_contributions.name}
 _CLARIFICATION = "Qual valor você pretende aplicar no CDB? Preciso do principal para fazer a simulação."
 
 
@@ -101,7 +103,7 @@ def _parse_text_amount(words: str, scale: str) -> float | None:
 def _explicit_principals(text: str) -> set[float]:
     """Extract only currency or principal/action-context amounts, never naked rates/terms."""
     values: set[float] = set()
-    for pattern in (_CURRENCY_AMOUNT, _LABELED_AMOUNT, _ACTION_AMOUNT, _WITH_AMOUNT):
+    for pattern in (_CURRENCY_AMOUNT, _REAIS_AMOUNT, _LABELED_AMOUNT, _ACTION_AMOUNT, _WITH_AMOUNT):
         for match in pattern.finditer(text):
             value = _parse_amount(match.group("amount"), match.group("scale"))
             if value is not None:
