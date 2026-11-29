@@ -28,8 +28,13 @@ cotações** e simule **cenários de renda fixa**.
 | --- | --- |
 | Perguntar “O que é diversificação de investimentos?” | Documentos locais em Markdown e PDF, com referências à página ou seção quando disponível. |
 | Consultar Selic, CDI e IPCA | Séries do SGS do Banco Central. Os resultados incluem a data de referência e o horário da coleta. |
-| Simular um CDB ou comparar alternativas de CDB e LCI | A simulação de CDB usa o calculador da [FalaZuki](https://www.falazuki.com/), que deixa de fora o IOF de resgates antes de 30 dias. As comparações usam cálculo local com CDI constante. |
+| Simular um CDB ou comparar alternativas de CDB e LCI | Simulações sem aportes usam o calculador da [FalaZuki](https://www.falazuki.com/), que deixa de fora o IOF de resgates antes de 30 dias. A simulação com aportes mensais e as comparações usam cálculo local com CDI constante. |
 | Consultar cotações da B3, dos EUA, da China continental e da Europa | BRAPI, Twelve Data e Alpha Vantage, respectivamente. Alpha Vantage fornece fechamentos diários para os mercados cobertos. |
+
+Na simulação com aportes mensais, cada aporte é tratado como uma aplicação
+separada, no fim de cada mês, inclusive no último; o resgate ocorre ao final.
+O cálculo pressupõe CDI diário constante e 21 dias úteis por mês, e estima IR
+e IOF para cada aplicação. As condições reais podem variar.
 
 ![Chat](images/image.png)
 
@@ -204,7 +209,14 @@ O script reaproveita documentos inalterados e substitui os trechos dos que
 mudaram. Se um arquivo indexado for removido do corpus, seus trechos precisam
 ser removidos do banco separadamente. Veja os critérios de seleção na
 [avaliação do corpus](data/documents/AVALIACAO-BASE.md). PDFs são selecionados
-por página no manifesto de revisão; os demais permanecem fora da ingestão.
+por página no [manifesto de revisão](backend/scripts/pdf_page_reviews.json),
+com evidências em relatórios de revisão; os demais permanecem fora da ingestão.
+Para indexar apenas uma fonte aprovada, execute em `backend/`:
+
+```sh
+uv run --locked python scripts/ingest.py --source CAMINHO_RELATIVO_A_DATA_DOCUMENTS
+```
+
 Consulte o [índice das fontes](docs/README.md) para conhecer suas limitações.
 
 ## Avaliação do agente

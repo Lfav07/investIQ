@@ -16,7 +16,7 @@ assumptions explicit. [InvestIQ Core project in Notion](https://app.notion.com/p
 | --- | --- |
 | `backend/src/investiq/api/` | FastAPI routes and Pydantic schemas. The app lifespan sets up the async PostgreSQL checkpointer and creates one agent on `app.state`. |
 | `backend/src/investiq/agent/agent.py` | Configures Ollama, registers LangChain tools and presentation middleware, and creates the LangGraph agent. |
-| `backend/src/investiq/tools/` | Async tools for corpus search, public indicators, CDB simulations, CDB and LCI comparisons, and stock quotes. |
+| `backend/src/investiq/tools/` | Async tools for corpus search, public indicators, CDB simulations including monthly contributions, CDB and LCI comparisons, and stock quotes. |
 | `backend/src/investiq/rag/retrieval.py` | Async pgvector search and citation metadata. |
 | `backend/scripts/` | `migration.sql` creates the RAG schema. `ingest.py` indexes the corpus. |
 | `data/documents/` | Brazilian Portuguese Markdown and PDF sources. Read the [corpus assessment](data/documents/AVALIACAO-BASE.md) before selecting material for ingestion. |
@@ -46,6 +46,10 @@ with `npm ci` from `frontend/investIQ/`.
   The browser stores the visible conversation history locally. PostgreSQL
   stores the agent's thread state.
 
+The agent applies guards for personalized recommendations, simulation principal,
+comparison equivalence, and missing quote evidence. Preserve these checks and
+their tests when changing the agent or response handling.
+
 ## Financial tools
 
 - Prefer official sources such as Banco Central, CVM, and Tesouro Direto.
@@ -57,13 +61,16 @@ with `npm ci` from `frontend/investIQ/`.
   US quotes use Twelve Data, and mainland China and European quotes use
   Alpha Vantage daily closes. Preserve provider limitations and return
   candidates when the listing is ambiguous.
-- CDB simulations use a hypothetical effective annual rate and delegate to
-  FalaZuki. The CDI-linked variant derives the annual rate from the dated
+- Single-deposit CDB simulations use a hypothetical effective annual rate
+  and delegate to FalaZuki. The CDI-linked variant derives the annual rate from the dated
   daily CDI. FalaZuki leaves out IOF for redemptions before 30 days. Report
   the rate assumption, gross return, applicable IR and IOF, and net result.
   Identify any missing calculation. The registered `compare_investments`
   tool compares CDI-linked CDB and LCI alternatives locally with a constant
-  CDI assumption.
+  CDI assumption. `simulate_cdb_contributions` also calculates locally: it
+  uses a recent daily CDI held constant, assumes 21 business days per month,
+  and estimates IR and IOF separately for each end-of-month contribution.
+  The last contribution occurs at redemption and earns no return.
 - Keep the flow to one LangGraph agent with bounded tool iterations. The
   MVP evaluation calls for 20–30 questions with numeric checks. Hybrid search,
   reranking, and deployment remain Phase 2 work in the project plan. [InvestIQ Core project in Notion](https://app.notion.com/p/41a4ca0b506180b8b252c16622410a7e)
@@ -73,11 +80,15 @@ with `npm ci` from `frontend/investIQ/`.
 - Run `uv run --locked python scripts/ingest.py` from `backend/`. Ingestion
   excludes `AVALIACAO-BASE.md`, `tesouro/duvidas.md`, and
   `tesouro/titulos-bancarios.md`. Verify the flagged FAQ and bank-product
-  summaries against official sources before relying on them. The reviewed
-  glossary skips front matter and the back cover. Chunks stay within a
-  heading or page and are limited to 1,200 characters.
+  summaries against official sources before relying on them. PDF pages are
+  allowlisted in `backend/scripts/pdf_page_reviews.json`, with page evidence
+  anchored in review reports under `docs/revisoes/`; unlisted PDFs and pages
+  are excluded. The glossary also filters two misleading entries. Chunks stay
+  within a heading or page and are limited to 1,200 characters. Use
+  `--source` with a corpus-relative path to index one eligible source.
 - Fingerprints include source bytes, the embedding model, and the pipeline
-  version. Skip unchanged documents and replace each changed document's
+  version; PDF fingerprints also include the approved pages and review
+  metadata. Skip unchanged documents and replace each changed document's
   chunks in one transaction under its document lock. Deleted or newly
   excluded files require separate cleanup if they were previously indexed.
 - Preserve `source`, `chunk_id`, `embedding_model`, and `section` or `page`
